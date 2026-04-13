@@ -1,0 +1,238 @@
+#:package UglyToad.PdfPig@0.1.15
+#:package UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx@0.1.0
+#:package UglyToad.PdfPig.DataIngestion@0.1.0
+#:package Microsoft.ML.OnnxRuntime@1.22.0
+#:package Microsoft.Extensions.DataIngestion@10.5.0-preview.1.26181.4
+#:package Microsoft.Extensions.AI@10.5.0-preview.1.26181.4
+#:package Microsoft.Extensions.AI.OpenAI@10.5.0-preview.1.26181.4
+#:package Microsoft.SemanticKernel.Connectors.InMemory@1.74.0-preview
+#:package Microsoft.Extensions.VectorData.Abstractions@10.1.0
+#:package Microsoft.ML.Tokenizers.Data.O200kBase@1.0.1
+#:package Microsoft.Extensions.Logging.Console@10.0.0-preview.5.25277.114
+#:package Azure.AI.OpenAI@2.9.0-beta.1
+#:package Azure.Identity@1.20.0
+
+using Azure.AI.OpenAI;
+using Azure.Identity;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DataIngestion;
+using Microsoft.Extensions.DataIngestion.Chunkers;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.VectorData;
+using Microsoft.ML.Tokenizers;
+using Microsoft.SemanticKernel.Connectors.InMemory;
+using UglyToad.PdfPig.DataIngestion;
+using UglyToad.PdfPig.DataIngestion.Processors;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx.Models;
+
+// ═══════════════════════════════════════════════════════════════
+//  03-full-pipeline: MEDI IngestionPipeline + PdfPig + ONNX
+//  Full composable data ingestion pipeline:
+//    PdfPigReader (ONNX layout, Hybrid mode)
+//    → VisionOcrEnricher → VisionTableEnricher
+//    → SemanticSimilarityChunker
+//    → ContextualChunkEnricher
+//    → VectorStoreWriter (InMemory)
+// ═══════════════════════════════════════════════════════════════
+
+var pdfPath = ResolvePdf(args);
+var modelPath = ResolveModel(args);
+
+Console.WriteLine("╔══════════════════════════════════════════════════════════╗");
+Console.WriteLine("║  03-pipeline: Full MEDI IngestionPipeline + PdfPig      ║");
+Console.WriteLine("╚══════════════════════════════════════════════════════════╝");
+Console.WriteLine($"  PDF:   {Path.GetFileName(pdfPath)}");
+Console.WriteLine($"  Model: {Path.GetFileName(modelPath)}");
+Console.WriteLine();
+
+var endpoint = Environment.GetEnvironmentVariable("AZURE_OPENAI_ENDPOINT");
+if (string.IsNullOrEmpty(endpoint))
+{
+    Console.WriteLine("  ✗ AZURE_OPENAI_ENDPOINT not set. This demo requires Azure OpenAI.");
+    Console.WriteLine("    Set: AZURE_OPENAI_ENDPOINT=https://<resource>.openai.azure.com/");
+    return 1;
+}
+
+// ─── Component setup ───────────────────────────────────────────
+Console.WriteLine("━━━ Pipeline Components ━━━");
+Console.WriteLine();
+
+var azureClient = new AzureOpenAIClient(new Uri(endpoint), new DefaultAzureCredential());
+IChatClient chatClient = azureClient.GetChatClient("chat").AsIChatClient();
+IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator =
+    azureClient.GetEmbeddingClient("embedding").AsIEmbeddingGenerator();
+
+using ILoggerFactory loggerFactory = LoggerFactory.Create(b => b.AddSimpleConsole());
+
+// Reader: PdfPig with ONNX layout detection in Hybrid mode
+using var onnxModel = new RtDetrLayoutModel(modelPath);
+using var segmenter = new OnnxPageSegmenter(onnxModel);
+var reader = new PdfPigReader(segmenter, PdfReadingMode.Hybrid);
+Console.WriteLine("  ✓ Reader:     PdfPigReader (ONNX layout + Hybrid mode)");
+
+// Chunker: Semantic similarity chunking
+var chunkerOptions = new IngestionChunkerOptions(TiktokenTokenizer.CreateForModel("gpt-4o"))
+{
+    MaxTokensPerChunk = 512,
+    OverlapTokens = 0
+};
+IngestionChunker<string> chunker = new SemanticSimilarityChunker(embeddingGenerator, chunkerOptions);
+Console.WriteLine("  ✓ Chunker:    SemanticSimilarityChunker (512 max tokens)");
+
+// Vector store: InMemory with auto-embedding
+var vectorStore = new InMemoryVectorStore(new() { EmbeddingGenerator = embeddingGenerator });
+using var writer = new VectorStoreWriter<string>(
+    vectorStore,
+    dimensionCount: 1536,
+    new VectorStoreWriterOptions
+    {
+        CollectionName = "pipeline-chunks",
+        DistanceFunction = DistanceFunction.CosineSimilarity
+    });
+Console.WriteLine("  ✓ Writer:     VectorStoreWriter → InMemory");
+
+// Enrichers
+Console.WriteLine("  ✓ Enrichers:  VisionOcrEnricher, VisionTableEnricher, ContextualChunkEnricher");
+Console.WriteLine();
+
+// ─── Pipeline composition ──────────────────────────────────────
+Console.WriteLine("━━━ Pipeline Composition ━━━");
+Console.WriteLine();
+Console.WriteLine("  PdfPigReader (ONNX segmenter, Hybrid mode)");
+Console.WriteLine("    → VisionOcrEnricher (IChatClient)");
+Console.WriteLine("    → VisionTableEnricher (IChatClient)");
+Console.WriteLine("    → SemanticSimilarityChunker (IEmbeddingGenerator)");
+Console.WriteLine("    → ContextualChunkEnricher (IChatClient)");
+Console.WriteLine("    → VectorStoreWriter (InMemory)");
+Console.WriteLine();
+
+using var pipeline = new IngestionPipeline<string>(
+    reader: reader,
+    chunker: chunker,
+    writer: writer,
+    loggerFactory: loggerFactory)
+{
+    DocumentProcessors =
+    {
+        new VisionOcrEnricher(chatClient),
+        new VisionTableEnricher(chatClient)
+    },
+    ChunkProcessors =
+    {
+        new ContextualChunkEnricher(chatClient)
+    }
+};
+
+// ─── Pipeline execution ────────────────────────────────────────
+Console.WriteLine("━━━ Ingestion ━━━");
+Console.WriteLine();
+
+// Copy the PDF to a temp directory so the pipeline can process it by directory
+var tempDir = Path.Combine(Path.GetTempPath(), "demo-pipeline-" + Guid.NewGuid().ToString("N")[..8]);
+Directory.CreateDirectory(tempDir);
+File.Copy(pdfPath, Path.Combine(tempDir, Path.GetFileName(pdfPath)));
+
+Console.WriteLine($"  Processing {Path.GetFileName(pdfPath)}...");
+var sw = System.Diagnostics.Stopwatch.StartNew();
+
+await foreach (var result in pipeline.ProcessAsync(new DirectoryInfo(tempDir), "*.pdf"))
+{
+    sw.Stop();
+    if (result.Succeeded)
+    {
+        Console.WriteLine($"  ✓ Ingestion complete ({sw.Elapsed.TotalSeconds:F1}s)");
+    }
+    else
+    {
+        Console.WriteLine($"  ✗ Ingestion failed: {result.Exception?.Message}");
+        return 1;
+    }
+}
+
+// Clean up temp directory
+try { Directory.Delete(tempDir, true); } catch { }
+
+Console.WriteLine();
+
+// ─── Section C: Retrieval ──────────────────────────────────────
+Console.WriteLine("━━━ Search Results ━━━");
+Console.WriteLine();
+
+var collection = writer.VectorStoreCollection;
+
+string[] queries =
+[
+    "What first aid supplies are in the kit?",
+    "How do I purify water in an emergency?",
+    "What tools are included in the survival kit?",
+    "How do I set up the emergency shelter tent?"
+];
+
+foreach (var query in queries)
+{
+    Console.WriteLine($"  Query: \"{query}\"");
+
+    int rank = 1;
+    await foreach (var result in collection.SearchAsync(query, top: 3))
+    {
+        var text = result.Record.TryGetValue("content", out var content)
+            ? content?.ToString() ?? ""
+            : "";
+        var textPreview = text.Replace("\n", " ");
+        if (textPreview.Length > 100) textPreview = textPreview[..100] + "...";
+        Console.WriteLine($"    #{rank} [{result.Score:F4}] \"{textPreview}\"");
+        rank++;
+    }
+    Console.WriteLine();
+}
+
+return 0;
+
+// ═══════════════════════════════════════════════════════════════
+// Helpers
+// ═══════════════════════════════════════════════════════════════
+
+static string ResolvePdf(string[] args)
+{
+    for (int i = 0; i < args.Length - 1; i++)
+        if (args[i] == "--pdf" && File.Exists(args[i + 1]))
+            return Path.GetFullPath(args[i + 1]);
+
+    if (args.Length > 0 && File.Exists(args[0]))
+        return Path.GetFullPath(args[0]);
+
+    string[] candidates =
+    [
+        Path.Combine("PdfAIngest.Web", "wwwroot", "Data", "Example_Emergency_Survival_Kit.pdf"),
+        Path.Combine("..", "PdfAIngest.Web", "wwwroot", "Data", "Example_Emergency_Survival_Kit.pdf"),
+    ];
+
+    foreach (var c in candidates)
+        if (File.Exists(c)) return Path.GetFullPath(c);
+
+    Console.Error.WriteLine("PDF not found. Pass --pdf <path> or run from the PdfAIngest root.");
+    Environment.Exit(1);
+    return null!;
+}
+
+static string ResolveModel(string[] args)
+{
+    for (int i = 0; i < args.Length - 1; i++)
+        if (args[i] == "--model" && File.Exists(args[i + 1]))
+            return Path.GetFullPath(args[i + 1]);
+
+    string[] candidates =
+    [
+        Path.Combine("data", "models", "docling-layout-heron", "model.onnx"),
+        Path.Combine("..", "data", "models", "docling-layout-heron", "model.onnx"),
+        @"C:\Dev\medi-docparse-investigation\data\models\docling-layout-heron\model.onnx",
+    ];
+
+    foreach (var c in candidates)
+        if (File.Exists(c)) return Path.GetFullPath(c);
+
+    Console.Error.WriteLine("ONNX model not found. Pass --model <path> or place at data/models/docling-layout-heron/model.onnx");
+    Environment.Exit(1);
+    return null!;
+}
