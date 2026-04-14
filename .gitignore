@@ -3,6 +3,10 @@
 ##
 ## Get latest from `dotnet new gitignore`
 
+# Debug/inspection artifacts
+local-packages/extracted-*/
+validation-output/
+
 # dotenv files
 .env
 
