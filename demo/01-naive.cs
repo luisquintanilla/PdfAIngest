@@ -23,18 +23,21 @@ using UglyToad.PdfPig;
 
 var pdfPath = ResolvePdf(args);
 
-// Curated 10-page subset: each page chosen to demonstrate a specific challenge
-// p1:  garbled cover text + image
-// p7:  TOC dot-leader noise (5,670 chars of ". . . . . .")
-// p16: clean descriptive text (printer features)
-// p18: memory/DIMM/CPU specs with table
-// p20: has embedded images (model identification)
-// p21: has embedded images + voltage info
-// p24: electrical specifications table (Table 1-3)
-// p27: printer assemblies diagram, toner cartridge mention
-// p31: supported media weights/sizes table (Table 1-8)
-// p49: installation chapter, toner cartridge install steps
-int[] selectedPages = [1, 7, 16, 18, 20, 21, 24, 27, 31, 49];
+// Curated 9-page subset chosen to show a progression across approaches:
+//
+// Pages where ONNX layout detection improves over naive:
+//   p1:   garbled cover text -> clean title with proper word spacing
+//   p7:   TOC dot-leader noise (5,670 chars of ". . .") -> isolated blocks
+//   p18:  multi-section specs (CPU, memory, DIMM) -> headers separated from body
+//   p24:  electrical specifications table -> block-level structure preserved
+//   p31:  supported media sizes table -> table rows properly grouped
+//
+// Pages where the full pipeline adds content invisible to text-only approaches:
+//   p101: DIMM installation with 50 embedded images showing slot locations
+//   p146: top cover removal procedure with exploded-view assembly diagram
+//   p202: cartridge carousel assembly removal with labeled parts diagram
+//   p323: full-page wiring diagram (83 chars of text, everything else is visual)
+int[] selectedPages = [1, 7, 18, 24, 31, 101, 146, 202, 323];
 
 Console.WriteLine("╔═══════════════════════════════════════════════════════╗");
 Console.WriteLine("║  01-naive: Flat Text Extraction + Fixed-Size Chunks  ║");
@@ -49,8 +52,8 @@ Console.WriteLine();
 using var pdf = PdfDocument.Open(pdfPath);
 var allText = new List<(int Page, string Text)>();
 
-// Preview a few pages that show the problem clearly
-int[] previewPages = [1, 7, 16, 31];
+// Preview pages that highlight key contrasts
+int[] previewPages = [1, 7, 24, 323];
 
 foreach (int i in selectedPages)
 {
@@ -152,9 +155,10 @@ Console.WriteLine();
 string[] queries =
 [
     "What paper sizes does the printer support?",
-    "How do I install the toner cartridge?",
     "What are the electrical specifications?",
-    "What are the printer memory options?"
+    "What are the printer memory options?",
+    "How do I remove the toner cartridge carousel?",
+    "How is the 500-sheet paper feeder wired?"
 ];
 
 foreach (var query in queries)

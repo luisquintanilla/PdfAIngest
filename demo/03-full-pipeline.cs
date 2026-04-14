@@ -40,8 +40,8 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx.Models;
 var pdfPath = ResolvePdf(args);
 var modelPath = ResolveModel(args);
 
-// Same curated 10-page subset as 01-naive and 02-onnx
-int[] selectedPages = [1, 7, 16, 18, 20, 21, 24, 27, 31, 49];
+// Same curated 9-page subset as 01-naive and 02-onnx
+int[] selectedPages = [1, 7, 18, 24, 31, 101, 146, 202, 323];
 
 Console.WriteLine("╔══════════════════════════════════════════════════════════╗");
 Console.WriteLine("║  03-pipeline: Full MEDI IngestionPipeline + PdfPig      ║");
@@ -177,9 +177,10 @@ var collection = writer.VectorStoreCollection;
 string[] queries =
 [
     "What paper sizes does the printer support?",
-    "How do I install the toner cartridge?",
     "What are the electrical specifications?",
-    "What are the printer memory options?"
+    "What are the printer memory options?",
+    "How do I remove the toner cartridge carousel?",
+    "How is the 500-sheet paper feeder wired?"
 ];
 
 foreach (var query in queries)
