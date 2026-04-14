@@ -70,9 +70,28 @@ var azureClient = new AzureOpenAIClient(new Uri(endpoint), new DefaultAzureCrede
 IEmbeddingGenerator<string, Embedding<float>> rawEmbeddingGenerator =
     azureClient.GetEmbeddingClient("embedding").AsIEmbeddingGenerator();
 
-// Wrap with retry logic for rate limiting (S0 tier has low TPM)
+// Wrap with retry middleware for rate limiting (S0 tier has low TPM).
+// This uses the MEAI middleware pipeline: .AsBuilder().Use().Build()
 IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator =
-    new RetryEmbeddingGenerator(rawEmbeddingGenerator);
+    rawEmbeddingGenerator
+        .AsBuilder()
+        .Use(async (values, options, inner, ct) =>
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    return await inner.GenerateAsync(values, options, ct);
+                }
+                catch (ClientResultException ex) when (ex.Status == 429 && attempt < 8)
+                {
+                    var delaySec = (int)Math.Min(120, Math.Pow(2, attempt) * 10);
+                    Console.Write($"\r  \u23f3 Rate limited, waiting {delaySec}s (attempt {attempt + 1}/8)...");
+                    await Task.Delay(TimeSpan.FromSeconds(delaySec), ct);
+                }
+            }
+        })
+        .Build();
 
 using ILoggerFactory loggerFactory = LoggerFactory.Create(b => b.AddSimpleConsole());
 
@@ -257,34 +276,3 @@ static string ResolveModel(string[] args)
     return null!;
 }
 
-// Retry wrapper for embedding generator to handle Azure OpenAI rate limits (429s)
-class RetryEmbeddingGenerator(
-    IEmbeddingGenerator<string, Embedding<float>> inner,
-    int maxRetries = 8) : IEmbeddingGenerator<string, Embedding<float>>
-{
-    public TService? GetService<TService>(object? key = null) where TService : class =>
-        inner.GetService<TService>(key);
-    public object? GetService(Type serviceType, object? key = null) =>
-        inner.GetService(serviceType, key);
-    public void Dispose() { }
-
-    public async Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(
-        IEnumerable<string> values,
-        EmbeddingGenerationOptions? options = null,
-        CancellationToken cancellationToken = default)
-    {
-        for (int attempt = 0; ; attempt++)
-        {
-            try
-            {
-                return await inner.GenerateAsync(values, options, cancellationToken);
-            }
-            catch (ClientResultException ex) when (ex.Status == 429 && attempt < maxRetries)
-            {
-                var delaySec = (int)Math.Min(120, Math.Pow(2, attempt) * 10);
-                Console.Write($"\r  \u23f3 Rate limited, waiting {delaySec}s (attempt {attempt + 1}/{maxRetries})...");
-                await Task.Delay(TimeSpan.FromSeconds(delaySec), cancellationToken);
-            }
-        }
-    }
-}
