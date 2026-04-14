@@ -31,7 +31,7 @@ We use the HP Color LaserJet 4550/4500 service manual (382 pages, 57MB). Instead
 |-----|----------|----------------|
 | **01-naive.cs** | `page.Text` + fixed-size character chunks | Baseline. Flat text, no structure. |
 | **02-onnx-layout.cs** | `OnnxPageSegmenter` (RT-DETR) + block-based chunks | ML layout detection identifies text blocks. Chunks follow document structure. |
-| **03-full-pipeline.cs** | MEDI `IngestionPipeline` + PdfPig + ONNX | Same ONNX extraction through the composable MEDI pipeline. ContextualChunkEnricher generates per-chunk summaries stored as metadata. Vision LLM enrichers available as optional add-ons. |
+| **03-full-pipeline.cs** | MEDI `IngestionPipeline` + PdfPig + ONNX | Same ONNX extraction through the composable MEDI pipeline. Element type metadata flows from ONNX detection through to chunks. MetadataAwareSectionChunker preserves element metadata. ContextualChunkEnricher generates type-aware per-chunk summaries. Vision LLM enrichers available as optional add-ons. |
 
 ## Prerequisites
 
@@ -82,13 +82,13 @@ All three apps process the same 9 curated pages from the HP LaserJet 4550 servic
 | Chunks produced | 30 | 25 | Section-aware (varies by doc structure) |
 | Avg chars/chunk | 430 | 529 | Similar to ONNX (section-level grouping) |
 | Avg tokens/chunk | 152 | 189 | ~200+ |
-| Chunking strategy | Fixed 500-char windows | TextBlock boundaries | SectionChunker (respects page/section structure) |
+| Chunking strategy | Fixed 500-char windows | TextBlock boundaries | MetadataAwareSectionChunker (respects page/section structure, propagates element_type) |
 | Page 1 cover text | `hpcolor LaserJet4550/4500 seriesservicemanualachieve` | `hp color LaserJet 4550/4500 series service manual` | Same as ONNX (same PdfPigReader + ONNX segmenter) |
 | Page 7 TOC (5,670 chars) | Dumped into ~11 chunks of dot-leader noise | Separated into content blocks | Same separation (section-aware boundaries) |
 | Table pages (24, 31) | Flat text, structure lost | Block-level preservation | Same block-level extraction |
 | Image pages (101, 146, 202, 323) | Text extraction only | Text extraction only | Text extraction + contextual summaries (vision enrichers available as add-ons) |
 
-**What this shows:** ONNX layout detection produces fewer, more coherent chunks in both 02-onnx and 03-pipeline. The pipeline uses the same PdfPigReader with ONNX segmenter, but routes it through the MEDI `IngestionPipeline` composable architecture. The ContextualChunkEnricher generates a retrieval-optimized summary for each chunk, stored as metadata. Vision LLM enrichers can be optionally added for image-heavy or scanned documents.
+**What this shows:** ONNX layout detection produces fewer, more coherent chunks in both 02-onnx and 03-pipeline. The pipeline uses the same PdfPigReader with ONNX segmenter, but routes it through the MEDI `IngestionPipeline` composable architecture. Element type metadata (table, picture, section_header, etc.) flows from ONNX detection through to chunk metadata via a delegate pattern and MetadataAwareSectionChunker. The ContextualChunkEnricher generates type-aware summaries: table chunks get table-specific prompts, image chunks get caption prompts. Vision LLM enrichers can be optionally added for image-heavy or scanned documents.
 
 ### Retrieval scores (cosine similarity, top-1 result)
 
@@ -116,10 +116,11 @@ All three apps process the same 9 curated pages from the HP LaserJet 4550 servic
 |------------|----------|---------|-------------|
 | Text extraction | page.Text (flat) | Layout-aware blocks | Layout-aware blocks |
 | Reading order | None (PDF draw order) | ML-inferred structure | ML-inferred structure |
-| Chunk boundaries | Fixed character window | TextBlock boundaries | Section-aware (SectionChunker) |
+| Chunk boundaries | Fixed character window | TextBlock boundaries | Section-aware (MetadataAwareSectionChunker) |
+| Element type metadata | None | None | Active: element_type flows from ONNX to chunks |
 | Image content | Invisible | Invisible | Optional: vision LLM enrichers |
-| Table content | Flat text, structure lost | Block-level preservation | Block-level + optional markdown extraction |
-| Chunk enrichment | None | None | Active: contextual summaries (metadata) |
+| Table content | Flat text, structure lost | Block-level preservation | Block-level + type-aware summaries + optional markdown extraction |
+| Chunk enrichment | None | None | Active: type-aware contextual summaries (metadata) |
 | Processing time | ~10s | ~15s | ~65s |
 | Azure OpenAI needed | Embedding only | Embedding only | Embedding + Chat (for enricher) |
 | Composable | No (hardcoded) | Partial (swappable segmenter) | Fully (every component swappable via interfaces) |
@@ -151,17 +152,17 @@ The ONNX model (RT-DETR) detects 17 element types: text, table, section_header, 
 This one shows the MEDI `IngestionPipeline` composition:
 
 ```
-PdfPigReader (ONNX segmenter)
-  -> SectionChunker (section-aware token boundaries)
-  -> ContextualChunkEnricher (LLM summaries -> metadata)
+PdfPigReader (ONNX segmenter + element type resolver)
+  -> MetadataAwareSectionChunker (propagates element_type metadata)
+  -> ContextualChunkEnricher (type-aware LLM summaries -> metadata)
   -> VectorStoreWriter (InMemory store)
 ```
 
-Same ONNX extraction as 02-onnx, but routed through the composable MEDI pipeline with an active enricher. The **Record Preview** section shows what the enricher produces: each chunk gets a retrieval-optimized contextual summary stored as metadata. In this InMemory demo, only the content vector is searched (scores match ONNX). With hybrid search (Azure AI Search, Elasticsearch), those summaries participate in keyword matching alongside vector similarity.
+Same ONNX extraction as 02-onnx, but routed through the composable MEDI pipeline with element type metadata flowing end-to-end. The **Record Preview** section shows: each chunk carries its `element_type` (table, picture, text, etc.) from the ONNX model, and the enricher generates type-aware summaries. Table chunks get table-specific prompts that describe metrics and column data. In this InMemory demo, only the content vector is searched (scores match ONNX). With hybrid search (Azure AI Search, Elasticsearch), those summaries participate in keyword matching alongside vector similarity.
 
 Every component is independently swappable:
 - Swap the reader (`PdfPigReader` or any `IIngestionReader`)
-- Swap the chunker (`SectionChunker`, `SemanticSimilarityChunker`, `HeaderChunker`)
+- Swap the chunker (`MetadataAwareSectionChunker`, `SectionChunker`, `SemanticSimilarityChunker`, `HeaderChunker`)
 - Swap the segmenter (`OnnxPageSegmenter` or PdfPig built-ins)
 - Swap the LLM provider (Azure OpenAI, Ollama, any `IChatClient`)
 - Swap the vector store (InMemory, Qdrant, SQL Server, Cosmos)
@@ -174,8 +175,8 @@ The code includes commented-out vision enricher configuration showing how to add
 | Package | Source | What it provides |
 |---------|--------|------------------|
 | `UglyToad.PdfPig` | local-packages | PDF parsing, text extraction, word bounding boxes |
-| `UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx` | local-packages | ONNX-powered `IPageSegmenter` with RT-DETR layout model |
-| `UglyToad.PdfPig.DataIngestion` | local-packages | MEDI bridge: `PdfPigReader`, vision enrichers, contextual chunk enricher |
+| `UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx` | local-packages | ONNX-powered `IPageSegmenter` with RT-DETR layout model, `AnnotatedTextBlock` with element type labels |
+| `UglyToad.PdfPig.DataIngestion` | local-packages | MEDI bridge: `PdfPigReader` with element type resolver, `MetadataAwareSectionChunker`, vision enrichers, type-aware contextual chunk enricher |
 | `Microsoft.Extensions.DataIngestion` | nuget.org | `IngestionPipeline`, `SectionChunker`, `SemanticSimilarityChunker`, `VectorStoreWriter` |
 | `Microsoft.Extensions.AI` | nuget.org | `IChatClient`, `IEmbeddingGenerator` abstractions |
 | `Microsoft.SemanticKernel.Connectors.InMemory` | nuget.org | In-memory vector store for the demo |
