@@ -1,5 +1,5 @@
 #:package UglyToad.PdfPig@0.1.15
-#:package UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx@0.1.0
+#:package UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx@0.2.0
 #:package Microsoft.ML.OnnxRuntime@1.22.0
 #:package Microsoft.Extensions.AI@10.5.0-preview.1.26181.4
 #:package Microsoft.Extensions.AI.OpenAI@10.5.0-preview.1.26181.4

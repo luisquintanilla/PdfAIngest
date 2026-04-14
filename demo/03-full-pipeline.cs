@@ -1,6 +1,6 @@
 #:package UglyToad.PdfPig@0.1.15
-#:package UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx@0.1.0
-#:package UglyToad.PdfPig.DataIngestion@0.1.0
+#:package UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx@0.2.0
+#:package UglyToad.PdfPig.DataIngestion@0.2.0
 #:package Microsoft.ML.OnnxRuntime@1.22.0
 #:package Microsoft.Extensions.DataIngestion@10.5.0-preview.1.26181.4
 #:package Microsoft.Extensions.AI@10.5.0-preview.1.26181.4
@@ -30,18 +30,23 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx.Models;
 // ═══════════════════════════════════════════════════════════════
 //  03-pipeline: MEDI IngestionPipeline + PdfPig + ONNX
 //  Composable data ingestion pipeline:
-//    PdfPigReader (ONNX layout detection)
-//    → SectionChunker
-//    → ContextualChunkEnricher (LLM per-chunk summaries)
+//    PdfPigReader (ONNX layout detection + element type resolver)
+//    → MetadataAwareSectionChunker (propagates element_type)
+//    → ContextualChunkEnricher (type-aware LLM summaries)
 //    → VectorStoreWriter (InMemory)
 //
 //  Same ONNX extraction as 02-onnx but through the MEDI
 //  IngestionPipeline. Every component is swappable via interfaces.
 //
-//  The ContextualChunkEnricher generates retrieval-optimized
-//  summaries stored as chunk metadata. With hybrid search (e.g.
-//  Azure AI Search), these summaries participate in keyword
-//  matching alongside vector similarity.
+//  The element type resolver bridges ONNX's AnnotatedTextBlock
+//  to DataIngestion metadata — without cross-package references.
+//  MetadataAwareSectionChunker preserves element metadata that
+//  the built-in MEDI chunkers currently drop.
+//
+//  The ContextualChunkEnricher generates type-aware summaries:
+//  tables get table-specific prompts, images get caption prompts,
+//  and general text gets generic prompts. Summaries are stored as
+//  chunk metadata for hybrid search.
 //
 //  To add vision LLM enrichment for image-heavy or scanned pages,
 //  uncomment the vision enricher sections below and switch to
@@ -104,10 +109,13 @@ IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator =
 using ILoggerFactory loggerFactory = LoggerFactory.Create(b => b.AddSimpleConsole());
 
 // Reader: PdfPig with ONNX layout detection (same extraction as 02-onnx)
+// The elementTypeResolver bridges the ONNX package's AnnotatedTextBlock to
+// DataIngestion's element_type metadata — without either package referencing the other.
 using var onnxModel = new RtDetrLayoutModel(modelPath);
 using var segmenter = new OnnxPageSegmenter(onnxModel);
-var reader = new PdfPigReader(segmenter, PdfReadingMode.TextOnly);
-Console.WriteLine("  ✓ Reader:     PdfPigReader (ONNX layout)");
+var reader = new PdfPigReader(segmenter, PdfReadingMode.TextOnly,
+    elementTypeResolver: block => (block as AnnotatedTextBlock)?.Label);
+Console.WriteLine("  ✓ Reader:     PdfPigReader (ONNX layout + element types)");
 
 // Chunker: Section-based chunking (respects page/section structure from reader)
 var chunkerOptions = new IngestionChunkerOptions(TiktokenTokenizer.CreateForModel("gpt-4o"))
@@ -115,8 +123,8 @@ var chunkerOptions = new IngestionChunkerOptions(TiktokenTokenizer.CreateForMode
     MaxTokensPerChunk = 512,
     OverlapTokens = 0
 };
-IngestionChunker<string> chunker = new SectionChunker(chunkerOptions);
-Console.WriteLine("  ✓ Chunker:    SectionChunker (512 max tokens)");
+IngestionChunker<string> chunker = new MetadataAwareSectionChunker(chunkerOptions);
+Console.WriteLine("  ✓ Chunker:    MetadataAwareSectionChunker (512 max tokens)");
 
 // Vector store: InMemory with auto-embedding
 var vectorStore = new InMemoryVectorStore(new() { EmbeddingGenerator = embeddingGenerator });
@@ -135,9 +143,9 @@ Console.WriteLine();
 // ─── Pipeline composition ──────────────────────────────────────
 Console.WriteLine("━━━ Pipeline Composition ━━━");
 Console.WriteLine();
-Console.WriteLine("  PdfPigReader (ONNX segmenter)");
-Console.WriteLine("    → SectionChunker (token-based, section-aware)");
-Console.WriteLine("    → ContextualChunkEnricher (LLM summaries → metadata)");
+Console.WriteLine("  PdfPigReader (ONNX segmenter + element type resolver)");
+Console.WriteLine("    → MetadataAwareSectionChunker (propagates element_type)");
+Console.WriteLine("    → ContextualChunkEnricher (type-aware LLM summaries → metadata)");
 Console.WriteLine("    → VectorStoreWriter (InMemory)");
 Console.WriteLine();
 
@@ -202,7 +210,7 @@ Console.WriteLine();
 // ─── Record Preview: Show enriched metadata ────────────────────
 Console.WriteLine("━━━ Record Preview ━━━");
 Console.WriteLine();
-Console.WriteLine("  Sample records showing what the enricher produces:");
+Console.WriteLine("  Sample records showing element type + enricher output:");
 Console.WriteLine();
 
 var collection = writer.VectorStoreCollection;
@@ -217,10 +225,14 @@ await foreach (var result in collection.SearchAsync("printer specifications", to
     var contentPreview = content.Replace("\n", " ");
     if (contentPreview.Length > 150) contentPreview = contentPreview[..150] + "...";
 
+    var hasType = result.Record.TryGetValue("element_type", out var elemType)
+        && !string.IsNullOrEmpty(elemType?.ToString());
+
     var hasSummary = result.Record.TryGetValue("contextual_summary", out var summary)
         && !string.IsNullOrEmpty(summary?.ToString());
 
     Console.WriteLine($"  Record {previewCount}:");
+    Console.WriteLine($"    Type:     {(hasType ? elemType : "(not set)")}");
     Console.WriteLine($"    Content:  \"{contentPreview}\"");
     if (hasSummary)
         Console.WriteLine($"    Summary:  \"{summary}\"");
