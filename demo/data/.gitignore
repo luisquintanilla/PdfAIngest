@@ -1,0 +1,3 @@
+# Large binary files - download locally, don't commit
+*.onnx
+*.pdf

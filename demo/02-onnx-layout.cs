@@ -29,10 +29,13 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx.Models;
 var pdfPath = ResolvePdf(args);
 var modelPath = ResolveModel(args);
 
+// Same curated 10-page subset as 01-naive for apples-to-apples comparison
+int[] selectedPages = [1, 7, 16, 18, 20, 21, 24, 27, 31, 49];
+
 Console.WriteLine("╔══════════════════════════════════════════════════════════╗");
 Console.WriteLine("║  02-onnx: ONNX Layout Detection + Block-Based Chunks   ║");
 Console.WriteLine("╚══════════════════════════════════════════════════════════╝");
-Console.WriteLine($"  PDF:   {Path.GetFileName(pdfPath)}");
+Console.WriteLine($"  PDF:   {Path.GetFileName(pdfPath)} ({selectedPages.Length} curated pages)");
 Console.WriteLine($"  Model: {Path.GetFileName(modelPath)}");
 Console.WriteLine();
 
@@ -46,7 +49,9 @@ using var segmenter = new OnnxPageSegmenter(model, new OnnxSegmenterOptions { Co
 using var pdf = PdfDocument.Open(pdfPath);
 var allBlocks = new List<(int Page, List<string> BlockTexts)>();
 
-for (int i = 1; i <= pdf.NumberOfPages; i++)
+int[] previewPages = [1, 7, 16, 31];
+
+foreach (int i in selectedPages)
 {
     var page = pdf.GetPage(i);
     var words = page.GetWords().ToList();
@@ -59,7 +64,7 @@ for (int i = 1; i <= pdf.NumberOfPages; i++)
 
     allBlocks.Add((i, blockTexts));
 
-    if (i <= 3 || i == pdf.NumberOfPages)
+    if (previewPages.Contains(i))
     {
         Console.WriteLine($"  Page {i} ({blockTexts.Count} blocks detected):");
         Console.WriteLine($"  ┌─────────────────────────────────────────────────");
@@ -78,7 +83,7 @@ for (int i = 1; i <= pdf.NumberOfPages; i++)
 
 int totalBlocks = allBlocks.Sum(b => b.BlockTexts.Count);
 int totalChars = allBlocks.Sum(b => b.BlockTexts.Sum(t => t.Length));
-Console.WriteLine($"  Total: {pdf.NumberOfPages} pages, {totalBlocks} blocks, {totalChars:N0} chars");
+Console.WriteLine($"  Total: {selectedPages.Length} pages (of {pdf.NumberOfPages}), {totalBlocks} blocks, {totalChars:N0} chars");
 Console.WriteLine();
 
 // ─── Chunking: Block-based (each TextBlock = chunk) ────────────
@@ -178,10 +183,10 @@ Console.WriteLine();
 
 string[] queries =
 [
-    "What first aid supplies are in the kit?",
-    "How do I purify water in an emergency?",
-    "What tools are included in the survival kit?",
-    "How do I set up the emergency shelter tent?"
+    "What paper sizes does the printer support?",
+    "How do I install the toner cartridge?",
+    "What are the electrical specifications?",
+    "What are the printer memory options?"
 ];
 
 foreach (var query in queries)
@@ -219,14 +224,14 @@ static string ResolvePdf(string[] args)
 
     string[] candidates =
     [
-        Path.Combine("PdfAIngest.Web", "wwwroot", "Data", "Example_Emergency_Survival_Kit.pdf"),
-        Path.Combine("..", "PdfAIngest.Web", "wwwroot", "Data", "Example_Emergency_Survival_Kit.pdf"),
+        Path.Combine("data", "test-pdfs", "hplaserjet4550-4500colorservicemanual.pdf"),
+        Path.Combine("..", "data", "test-pdfs", "hplaserjet4550-4500colorservicemanual.pdf"),
     ];
 
     foreach (var c in candidates)
         if (File.Exists(c)) return Path.GetFullPath(c);
 
-    Console.Error.WriteLine("PDF not found. Pass --pdf <path> or run from the PdfAIngest root.");
+    Console.Error.WriteLine("PDF not found. Place at demo/data/test-pdfs/ or pass --pdf <path>.");
     Environment.Exit(1);
     return null!;
 }
@@ -241,13 +246,12 @@ static string ResolveModel(string[] args)
     [
         Path.Combine("data", "models", "docling-layout-heron", "model.onnx"),
         Path.Combine("..", "data", "models", "docling-layout-heron", "model.onnx"),
-        @"C:\Dev\medi-docparse-investigation\data\models\docling-layout-heron\model.onnx",
     ];
 
     foreach (var c in candidates)
         if (File.Exists(c)) return Path.GetFullPath(c);
 
-    Console.Error.WriteLine("ONNX model not found. Pass --model <path> or place at data/models/docling-layout-heron/model.onnx");
+    Console.Error.WriteLine("ONNX model not found. Place at demo/data/models/docling-layout-heron/model.onnx or pass --model <path>.");
     Environment.Exit(1);
     return null!;
 }

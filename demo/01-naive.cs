@@ -22,10 +22,24 @@ using UglyToad.PdfPig;
 // ═══════════════════════════════════════════════════════════════
 
 var pdfPath = ResolvePdf(args);
+
+// Curated 10-page subset: each page chosen to demonstrate a specific challenge
+// p1:  garbled cover text + image
+// p7:  TOC dot-leader noise (5,670 chars of ". . . . . .")
+// p16: clean descriptive text (printer features)
+// p18: memory/DIMM/CPU specs with table
+// p20: has embedded images (model identification)
+// p21: has embedded images + voltage info
+// p24: electrical specifications table (Table 1-3)
+// p27: printer assemblies diagram, toner cartridge mention
+// p31: supported media weights/sizes table (Table 1-8)
+// p49: installation chapter, toner cartridge install steps
+int[] selectedPages = [1, 7, 16, 18, 20, 21, 24, 27, 31, 49];
+
 Console.WriteLine("╔═══════════════════════════════════════════════════════╗");
 Console.WriteLine("║  01-naive: Flat Text Extraction + Fixed-Size Chunks  ║");
 Console.WriteLine("╚═══════════════════════════════════════════════════════╝");
-Console.WriteLine($"  PDF: {Path.GetFileName(pdfPath)}");
+Console.WriteLine($"  PDF: {Path.GetFileName(pdfPath)} ({selectedPages.Length} curated pages)");
 Console.WriteLine();
 
 // ─── Section A: Extraction Preview ─────────────────────────────
@@ -35,14 +49,16 @@ Console.WriteLine();
 using var pdf = PdfDocument.Open(pdfPath);
 var allText = new List<(int Page, string Text)>();
 
-for (int i = 1; i <= pdf.NumberOfPages; i++)
+// Preview a few pages that show the problem clearly
+int[] previewPages = [1, 7, 16, 31];
+
+foreach (int i in selectedPages)
 {
     var page = pdf.GetPage(i);
     var text = page.Text;
     allText.Add((i, text));
 
-    // Show first 3 pages and last page as preview
-    if (i <= 3 || i == pdf.NumberOfPages)
+    if (previewPages.Contains(i))
     {
         var preview = text.Length > 300 ? text[..300] + "..." : text;
         Console.WriteLine($"  Page {i} ({text.Length} chars):");
@@ -54,7 +70,7 @@ for (int i = 1; i <= pdf.NumberOfPages; i++)
     }
 }
 
-Console.WriteLine($"  Total: {pdf.NumberOfPages} pages, {allText.Sum(t => t.Text.Length):N0} chars");
+Console.WriteLine($"  Total: {selectedPages.Length} pages (of {pdf.NumberOfPages}), {allText.Sum(t => t.Text.Length):N0} chars");
 Console.WriteLine();
 
 // ─── Chunking: Fixed-size character chunks ─────────────────────
@@ -135,10 +151,10 @@ Console.WriteLine();
 
 string[] queries =
 [
-    "What first aid supplies are in the kit?",
-    "How do I purify water in an emergency?",
-    "What tools are included in the survival kit?",
-    "How do I set up the emergency shelter tent?"
+    "What paper sizes does the printer support?",
+    "How do I install the toner cartridge?",
+    "What are the electrical specifications?",
+    "What are the printer memory options?"
 ];
 
 foreach (var query in queries)
@@ -170,17 +186,18 @@ static string ResolvePdf(string[] args)
     if (args.Length > 0 && File.Exists(args[0]))
         return Path.GetFullPath(args[0]);
 
-    // Default: the Emergency Survival Kit PDF from PdfAIngest
+    // Resolve relative to the .cs file location (demo/ directory)
+    var demoDir = AppContext.BaseDirectory;
     string[] candidates =
     [
-        Path.Combine("PdfAIngest.Web", "wwwroot", "Data", "Example_Emergency_Survival_Kit.pdf"),
-        Path.Combine("..", "PdfAIngest.Web", "wwwroot", "Data", "Example_Emergency_Survival_Kit.pdf"),
+        Path.Combine("data", "test-pdfs", "hplaserjet4550-4500colorservicemanual.pdf"),
+        Path.Combine("..", "data", "test-pdfs", "hplaserjet4550-4500colorservicemanual.pdf"),
     ];
 
     foreach (var c in candidates)
         if (File.Exists(c)) return Path.GetFullPath(c);
 
-    Console.Error.WriteLine("PDF not found. Pass a PDF path as argument or run from the PdfAIngest root.");
+    Console.Error.WriteLine("PDF not found. Place at demo/data/test-pdfs/ or pass a PDF path as argument.");
     Environment.Exit(1);
     return null!;
 }

@@ -12,6 +12,7 @@
 #:package Azure.AI.OpenAI@2.9.0-beta.1
 #:package Azure.Identity@1.20.0
 
+using System.ClientModel;
 using Azure.AI.OpenAI;
 using Azure.Identity;
 using Microsoft.Extensions.AI;
@@ -39,10 +40,13 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx.Models;
 var pdfPath = ResolvePdf(args);
 var modelPath = ResolveModel(args);
 
+// Same curated 10-page subset as 01-naive and 02-onnx
+int[] selectedPages = [1, 7, 16, 18, 20, 21, 24, 27, 31, 49];
+
 Console.WriteLine("╔══════════════════════════════════════════════════════════╗");
 Console.WriteLine("║  03-pipeline: Full MEDI IngestionPipeline + PdfPig      ║");
 Console.WriteLine("╚══════════════════════════════════════════════════════════╝");
-Console.WriteLine($"  PDF:   {Path.GetFileName(pdfPath)}");
+Console.WriteLine($"  PDF:   {Path.GetFileName(pdfPath)} ({selectedPages.Length} curated pages)");
 Console.WriteLine($"  Model: {Path.GetFileName(modelPath)}");
 Console.WriteLine();
 
@@ -60,8 +64,12 @@ Console.WriteLine();
 
 var azureClient = new AzureOpenAIClient(new Uri(endpoint), new DefaultAzureCredential());
 IChatClient chatClient = azureClient.GetChatClient("chat").AsIChatClient();
-IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator =
+IEmbeddingGenerator<string, Embedding<float>> rawEmbeddingGenerator =
     azureClient.GetEmbeddingClient("embedding").AsIEmbeddingGenerator();
+
+// Wrap with retry logic for rate limiting (S0 tier has low TPM)
+IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator =
+    new RetryEmbeddingGenerator(rawEmbeddingGenerator);
 
 using ILoggerFactory loggerFactory = LoggerFactory.Create(b => b.AddSimpleConsole());
 
@@ -128,10 +136,15 @@ using var pipeline = new IngestionPipeline<string>(
 Console.WriteLine("━━━ Ingestion ━━━");
 Console.WriteLine();
 
-// Copy the PDF to a temp directory so the pipeline can process it by directory
+// Extract curated pages into a temp PDF using PdfPig's PdfMerger
 var tempDir = Path.Combine(Path.GetTempPath(), "demo-pipeline-" + Guid.NewGuid().ToString("N")[..8]);
 Directory.CreateDirectory(tempDir);
-File.Copy(pdfPath, Path.Combine(tempDir, Path.GetFileName(pdfPath)));
+var tempPdf = Path.Combine(tempDir, Path.GetFileName(pdfPath));
+
+var pageSelection = selectedPages.ToList();
+var subsetBytes = UglyToad.PdfPig.Writer.PdfMerger.Merge(pdfPath, pdfPath, pageSelection, []);
+File.WriteAllBytes(tempPdf, subsetBytes);
+Console.WriteLine($"  Extracted {selectedPages.Length} curated pages ({subsetBytes.Length / 1024}KB)");
 
 Console.WriteLine($"  Processing {Path.GetFileName(pdfPath)}...");
 var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -163,10 +176,10 @@ var collection = writer.VectorStoreCollection;
 
 string[] queries =
 [
-    "What first aid supplies are in the kit?",
-    "How do I purify water in an emergency?",
-    "What tools are included in the survival kit?",
-    "How do I set up the emergency shelter tent?"
+    "What paper sizes does the printer support?",
+    "How do I install the toner cartridge?",
+    "What are the electrical specifications?",
+    "What are the printer memory options?"
 ];
 
 foreach (var query in queries)
@@ -204,14 +217,14 @@ static string ResolvePdf(string[] args)
 
     string[] candidates =
     [
-        Path.Combine("PdfAIngest.Web", "wwwroot", "Data", "Example_Emergency_Survival_Kit.pdf"),
-        Path.Combine("..", "PdfAIngest.Web", "wwwroot", "Data", "Example_Emergency_Survival_Kit.pdf"),
+        Path.Combine("data", "test-pdfs", "hplaserjet4550-4500colorservicemanual.pdf"),
+        Path.Combine("..", "data", "test-pdfs", "hplaserjet4550-4500colorservicemanual.pdf"),
     ];
 
     foreach (var c in candidates)
         if (File.Exists(c)) return Path.GetFullPath(c);
 
-    Console.Error.WriteLine("PDF not found. Pass --pdf <path> or run from the PdfAIngest root.");
+    Console.Error.WriteLine("PDF not found. Place at demo/data/test-pdfs/ or pass --pdf <path>.");
     Environment.Exit(1);
     return null!;
 }
@@ -226,13 +239,44 @@ static string ResolveModel(string[] args)
     [
         Path.Combine("data", "models", "docling-layout-heron", "model.onnx"),
         Path.Combine("..", "data", "models", "docling-layout-heron", "model.onnx"),
-        @"C:\Dev\medi-docparse-investigation\data\models\docling-layout-heron\model.onnx",
     ];
 
     foreach (var c in candidates)
         if (File.Exists(c)) return Path.GetFullPath(c);
 
-    Console.Error.WriteLine("ONNX model not found. Pass --model <path> or place at data/models/docling-layout-heron/model.onnx");
+    Console.Error.WriteLine("ONNX model not found. Place at demo/data/models/docling-layout-heron/model.onnx or pass --model <path>.");
     Environment.Exit(1);
     return null!;
+}
+
+// Retry wrapper for embedding generator to handle Azure OpenAI rate limits (429s)
+class RetryEmbeddingGenerator(
+    IEmbeddingGenerator<string, Embedding<float>> inner,
+    int maxRetries = 8) : IEmbeddingGenerator<string, Embedding<float>>
+{
+    public TService? GetService<TService>(object? key = null) where TService : class =>
+        inner.GetService<TService>(key);
+    public object? GetService(Type serviceType, object? key = null) =>
+        inner.GetService(serviceType, key);
+    public void Dispose() { }
+
+    public async Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(
+        IEnumerable<string> values,
+        EmbeddingGenerationOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await inner.GenerateAsync(values, options, cancellationToken);
+            }
+            catch (ClientResultException ex) when (ex.Status == 429 && attempt < maxRetries)
+            {
+                var delaySec = (int)Math.Min(120, Math.Pow(2, attempt) * 10);
+                Console.Write($"\r  \u23f3 Rate limited, waiting {delaySec}s (attempt {attempt + 1}/{maxRetries})...");
+                await Task.Delay(TimeSpan.FromSeconds(delaySec), cancellationToken);
+            }
+        }
+    }
 }
