@@ -28,13 +28,17 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx.Models;
 
 // ═══════════════════════════════════════════════════════════════
-//  03-full-pipeline: MEDI IngestionPipeline + PdfPig + ONNX
-//  Full composable data ingestion pipeline:
-//    PdfPigReader (ONNX layout, Hybrid mode)
-//    → VisionOcrEnricher → VisionTableEnricher
+//  03-pipeline: MEDI IngestionPipeline + PdfPig + ONNX
+//  Composable data ingestion pipeline:
+//    PdfPigReader (ONNX layout detection)
 //    → SemanticSimilarityChunker
-//    → ContextualChunkEnricher
 //    → VectorStoreWriter (InMemory)
+//
+//  Same ONNX extraction as 02-onnx but through the MEDI
+//  IngestionPipeline. Every component is swappable via interfaces.
+//
+//  To add vision LLM enrichment for image-heavy or scanned pages,
+//  uncomment the enricher sections below and switch to Hybrid mode.
 // ═══════════════════════════════════════════════════════════════
 
 var pdfPath = ResolvePdf(args);
@@ -44,7 +48,7 @@ var modelPath = ResolveModel(args);
 int[] selectedPages = [1, 7, 18, 24, 31, 101, 146, 202, 323];
 
 Console.WriteLine("╔══════════════════════════════════════════════════════════╗");
-Console.WriteLine("║  03-pipeline: Full MEDI IngestionPipeline + PdfPig      ║");
+Console.WriteLine("║  03-pipeline: MEDI IngestionPipeline + PdfPig + ONNX    ║");
 Console.WriteLine("╚══════════════════════════════════════════════════════════╝");
 Console.WriteLine($"  PDF:   {Path.GetFileName(pdfPath)} ({selectedPages.Length} curated pages)");
 Console.WriteLine($"  Model: {Path.GetFileName(modelPath)}");
@@ -63,7 +67,6 @@ Console.WriteLine("━━━ Pipeline Components ━━━");
 Console.WriteLine();
 
 var azureClient = new AzureOpenAIClient(new Uri(endpoint), new DefaultAzureCredential());
-IChatClient chatClient = azureClient.GetChatClient("chat").AsIChatClient();
 IEmbeddingGenerator<string, Embedding<float>> rawEmbeddingGenerator =
     azureClient.GetEmbeddingClient("embedding").AsIEmbeddingGenerator();
 
@@ -73,20 +76,20 @@ IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator =
 
 using ILoggerFactory loggerFactory = LoggerFactory.Create(b => b.AddSimpleConsole());
 
-// Reader: PdfPig with ONNX layout detection in Hybrid mode
+// Reader: PdfPig with ONNX layout detection (same extraction as 02-onnx)
 using var onnxModel = new RtDetrLayoutModel(modelPath);
 using var segmenter = new OnnxPageSegmenter(onnxModel);
-var reader = new PdfPigReader(segmenter, PdfReadingMode.Hybrid);
-Console.WriteLine("  ✓ Reader:     PdfPigReader (ONNX layout + Hybrid mode)");
+var reader = new PdfPigReader(segmenter, PdfReadingMode.TextOnly);
+Console.WriteLine("  ✓ Reader:     PdfPigReader (ONNX layout)");
 
-// Chunker: Semantic similarity chunking
+// Chunker: Section-based chunking (respects page/section structure from reader)
 var chunkerOptions = new IngestionChunkerOptions(TiktokenTokenizer.CreateForModel("gpt-4o"))
 {
     MaxTokensPerChunk = 512,
     OverlapTokens = 0
 };
-IngestionChunker<string> chunker = new SemanticSimilarityChunker(embeddingGenerator, chunkerOptions);
-Console.WriteLine("  ✓ Chunker:    SemanticSimilarityChunker (512 max tokens)");
+IngestionChunker<string> chunker = new SectionChunker(chunkerOptions);
+Console.WriteLine("  ✓ Chunker:    SectionChunker (512 max tokens)");
 
 // Vector store: InMemory with auto-embedding
 var vectorStore = new InMemoryVectorStore(new() { EmbeddingGenerator = embeddingGenerator });
@@ -99,19 +102,13 @@ using var writer = new VectorStoreWriter<string>(
         DistanceFunction = DistanceFunction.CosineSimilarity
     });
 Console.WriteLine("  ✓ Writer:     VectorStoreWriter → InMemory");
-
-// Enrichers
-Console.WriteLine("  ✓ Enrichers:  VisionOcrEnricher, VisionTableEnricher, ContextualChunkEnricher");
 Console.WriteLine();
 
 // ─── Pipeline composition ──────────────────────────────────────
 Console.WriteLine("━━━ Pipeline Composition ━━━");
 Console.WriteLine();
-Console.WriteLine("  PdfPigReader (ONNX segmenter, Hybrid mode)");
-Console.WriteLine("    → VisionOcrEnricher (IChatClient)");
-Console.WriteLine("    → VisionTableEnricher (IChatClient)");
-Console.WriteLine("    → SemanticSimilarityChunker (IEmbeddingGenerator)");
-Console.WriteLine("    → ContextualChunkEnricher (IChatClient)");
+Console.WriteLine("  PdfPigReader (ONNX segmenter)");
+Console.WriteLine("    → SectionChunker (token-based, section-aware)");
 Console.WriteLine("    → VectorStoreWriter (InMemory)");
 Console.WriteLine();
 
@@ -119,18 +116,28 @@ using var pipeline = new IngestionPipeline<string>(
     reader: reader,
     chunker: chunker,
     writer: writer,
-    loggerFactory: loggerFactory)
-{
-    DocumentProcessors =
-    {
-        new VisionOcrEnricher(chatClient),
-        new VisionTableEnricher(chatClient)
-    },
-    ChunkProcessors =
-    {
-        new ContextualChunkEnricher(chatClient)
-    }
-};
+    loggerFactory: loggerFactory);
+
+// ─── Optional: Add vision enrichment for image-heavy / scanned pages ──
+// Uncomment below and switch reader to PdfReadingMode.Hybrid.
+// You can also swap the chunker to SemanticSimilarityChunker for
+// embedding-based chunk boundaries (requires IEmbeddingGenerator).
+//
+// IChatClient chatClient = azureClient.GetChatClient("chat").AsIChatClient();
+// var reader = new PdfPigReader(segmenter, PdfReadingMode.Hybrid);
+// var chunker = new SemanticSimilarityChunker(embeddingGenerator, chunkerOptions);
+// using var pipeline = new IngestionPipeline<string>(reader, chunker, writer, loggerFactory)
+// {
+//     DocumentProcessors =
+//     {
+//         new VisionOcrEnricher(chatClient),    // Vision LLM extracts text from page images
+//         new VisionTableEnricher(chatClient)   // Vision LLM converts tables to markdown
+//     },
+//     ChunkProcessors =
+//     {
+//         new ContextualChunkEnricher(chatClient) // LLM generates per-chunk summaries
+//     }
+// };
 
 // ─── Pipeline execution ────────────────────────────────────────
 Console.WriteLine("━━━ Ingestion ━━━");

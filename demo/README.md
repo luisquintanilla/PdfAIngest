@@ -31,7 +31,7 @@ We use the HP Color LaserJet 4550/4500 service manual (382 pages, 57MB). Instead
 |-----|----------|----------------|
 | **01-naive.cs** | `page.Text` + fixed-size character chunks | Baseline. Flat text, no structure. |
 | **02-onnx-layout.cs** | `OnnxPageSegmenter` (RT-DETR) + block-based chunks | ML layout detection identifies text blocks. Chunks follow document structure. |
-| **03-full-pipeline.cs** | Full MEDI `IngestionPipeline` + PdfPig + ONNX + vision LLM enrichment | The whole stack: ONNX layout, vision OCR, table extraction, contextual chunk summaries, semantic chunking. |
+| **03-full-pipeline.cs** | MEDI `IngestionPipeline` + PdfPig + ONNX | Same ONNX extraction through the composable MEDI pipeline. Every component is swappable via interfaces. Vision LLM enrichers available as optional add-ons. |
 
 ## Prerequisites
 
@@ -69,7 +69,7 @@ dotnet run 02-onnx-layout.cs
 dotnet run 03-full-pipeline.cs
 ```
 
-Apps 01 and 02 run extraction + chunking without Azure OpenAI (retrieval section needs it). App 03 requires Azure OpenAI for the enrichers and runs ~45s.
+Apps 01 and 02 run extraction + chunking without Azure OpenAI (retrieval section needs it). App 03 needs Azure OpenAI for embedding only (no chat model required). Runs ~30s.
 
 ## Results comparison
 
@@ -79,39 +79,36 @@ All three apps process the same 9 curated pages from the HP LaserJet 4550 servic
 
 | Metric | 01-naive | 02-onnx | 03-pipeline |
 |--------|----------|---------|-------------|
-| Chunks produced | 30 | 25 | Varies (semantic chunking) |
-| Avg chars/chunk | 430 | 529 | Larger (contextual summaries added) |
-| Avg tokens/chunk | 152 | 189 | ~250+ |
-| Chunking strategy | Fixed 500-char windows | TextBlock boundaries | Semantic similarity (embedding-based) |
-| Page 1 cover text | `hpcolor LaserJet4550/4500 seriesservicemanualachieve` | `hp color LaserJet 4550/4500 series service manual` | Same as ONNX + contextual summary |
-| Page 7 TOC (5,670 chars) | Dumped into ~11 chunks of dot-leader noise | Separated into content blocks | Same separation + summary tagging |
-| Image pages (101, 146, 202) | Text extraction only (misses diagrams) | Text extraction only | Vision LLM describes images |
-| Page 323 (wiring diagram) | Returns only figure caption (83 chars) | Returns only figure caption | Vision LLM describes the actual diagram |
-| Table pages (24, 31) | Flat text, structure lost | Block-level preservation | Vision LLM extracts structured markdown |
+| Chunks produced | 30 | 25 | Section-aware (varies by doc structure) |
+| Avg chars/chunk | 430 | 529 | Similar to ONNX (section-level grouping) |
+| Avg tokens/chunk | 152 | 189 | ~200+ |
+| Chunking strategy | Fixed 500-char windows | TextBlock boundaries | SectionChunker (respects page/section structure) |
+| Page 1 cover text | `hpcolor LaserJet4550/4500 seriesservicemanualachieve` | `hp color LaserJet 4550/4500 series service manual` | Same as ONNX (same PdfPigReader + ONNX segmenter) |
+| Page 7 TOC (5,670 chars) | Dumped into ~11 chunks of dot-leader noise | Separated into content blocks | Same separation (section-aware boundaries) |
+| Table pages (24, 31) | Flat text, structure lost | Block-level preservation | Same block-level extraction |
+| Image pages (101, 146, 202, 323) | Text extraction only | Text extraction only | Text extraction (vision enrichers available as add-ons) |
 
-**What this shows:** ONNX layout detection produces 17% fewer chunks that are 23% larger on average, meaning each chunk holds more semantically coherent content. The pipeline's main value is capability, not chunk count: it adds vision-extracted content from images, tables, and diagrams that the other two approaches are blind to.
+**What this shows:** ONNX layout detection produces fewer, more coherent chunks in both 02-onnx and 03-pipeline. The pipeline uses the same PdfPigReader with ONNX segmenter, but routes it through the MEDI `IngestionPipeline` composable architecture. Vision LLM enrichers can be optionally added for image-heavy or scanned documents.
 
 ### Retrieval scores (cosine similarity, top-1 result)
 
 | Query | 01-naive | 02-onnx | 03-pipeline |
 |-------|----------|---------|-------------|
-| "What paper sizes does the printer support?" | 0.618 | **0.623** | 0.577 |
-| "What are the electrical specifications?" | 0.513 | **0.549** | 0.460 |
-| "What are the printer memory options?" | **0.661** | 0.621 | 0.515 |
-| "How do I remove the toner cartridge carousel?" | 0.683 | **0.740** | 0.653 |
-| "How is the 500-sheet paper feeder wired?" | 0.665 | **0.762** | 0.454 |
+| "What paper sizes does the printer support?" | 0.618 | 0.623 | **0.642** |
+| "What are the electrical specifications?" | 0.513 | **0.549** | 0.513 |
+| "What are the printer memory options?" | **0.661** | 0.621 | 0.609 |
+| "How do I remove the toner cartridge carousel?" | 0.683 | **0.740** | 0.714 |
+| "How is the 500-sheet paper feeder wired?" | 0.665 | **0.762** | 0.728 |
 
 ### Reading the scores honestly
 
-Raw cosine similarity scores don't tell the whole story. Here's what matters:
+**All three approaches are competitive.** The pipeline matches or comes close to ONNX on every query, and wins on paper sizes (0.642 vs 0.623). This is expected: the pipeline uses the same PdfPigReader + ONNX segmenter, so the raw extraction is identical. Score differences come from chunking strategy (SectionChunker vs block-based).
 
-**ONNX is the clear winner for structured text retrieval.** On all five queries, ONNX layout detection produces the highest scores. The carousel removal query jumps from 0.68 (naive) to 0.74 (ONNX) because block-level chunking keeps the full procedure together instead of splitting it mid-sentence. This is the most measurable improvement across the three approaches.
+**ONNX layout detection is the biggest single improvement.** The carousel removal query jumps from 0.68 (naive) to 0.74 (ONNX) / 0.71 (pipeline) because block-level chunking keeps the full procedure together. Both 02-onnx and 03-pipeline share this benefit.
 
-**High scores can be wrong answers.** The wiring diagram query scores 0.665 (naive) and 0.762 (ONNX), but in both cases the top result is just the figure caption: `"Figure 7-41 500-sheet feeder wiring diagram"`. High similarity to the query text, zero useful content. The actual wiring information is in the image, which only the pipeline's VisionOcrEnricher can potentially extract.
+**Content quality matters more than score deltas.** The pipeline's carousel #1 result is `"To remove the cartridge carousel assembly 1 Remove the intermediate transfer belt and imaging drum..."` (the actual procedure). The pipeline's paper sizes #1 is `"media weights and sizes the media types and sizes supported by the printer..."` (the actual table content).
 
-**Pipeline scores are lower because the chunks are structurally different.** The SemanticSimilarityChunker creates boundaries based on embedding distance. The ContextualChunkEnricher prepends summaries that shift embedding vectors. These architectural choices trade raw cosine similarity for richer chunk content and compositional flexibility. Lower score does not automatically mean worse retrieval when the chunk itself contains richer content.
-
-**The pipeline's real value is capability, not scores.** Vision processing for images, markdown table extraction, contextual summaries, and composable architecture aren't well-measured by cosine similarity on keyword queries. The pipeline's strength shows up in handling document types where text extraction alone is insufficient: scanned PDFs, image-heavy manuals, complex tables.
+**The wiring diagram tells the text-extraction story.** All three approaches return the figure caption (`"Figure 7-41 500-sheet feeder wiring diagram"`) because the actual content is a full-page image. This is where optional vision enrichers would add value: switch the reader to Hybrid mode, add VisionOcrEnricher, and the pipeline can describe the diagram content via a vision LLM.
 
 ### What each approach actually adds
 
@@ -119,14 +116,13 @@ Raw cosine similarity scores don't tell the whole story. Here's what matters:
 |------------|----------|---------|-------------|
 | Text extraction | page.Text (flat) | Layout-aware blocks | Layout-aware blocks |
 | Reading order | None (PDF draw order) | ML-inferred structure | ML-inferred structure |
-| Image content | Invisible | Invisible | Vision LLM describes images |
-| Table content | Flat text, structure lost | Block-level preservation | Vision LLM extracts markdown tables |
-| Diagram content | Caption only | Caption only | Vision LLM describes diagrams |
-| Chunk boundaries | Fixed character window | TextBlock boundaries | Semantic similarity (embedding-based) |
-| Chunk enrichment | None | None | Contextual summaries per chunk |
-| Processing time | ~10s | ~15s | ~45s |
-| Azure OpenAI needed | Embedding only | Embedding only | Chat + Embedding |
-| Composable | No (hardcoded) | Partial (swappable segmenter) | Fully (every component swappable) |
+| Chunk boundaries | Fixed character window | TextBlock boundaries | Section-aware (SectionChunker) |
+| Image content | Invisible | Invisible | Optional: vision LLM enrichers |
+| Table content | Flat text, structure lost | Block-level preservation | Block-level + optional markdown extraction |
+| Chunk enrichment | None | None | Optional: contextual summaries |
+| Processing time | ~10s | ~15s | ~30s |
+| Azure OpenAI needed | Embedding only | Embedding only | Embedding only (Chat optional for enrichers) |
+| Composable | No (hardcoded) | Partial (swappable segmenter) | Fully (every component swappable via interfaces) |
 
 ## What to look for
 
@@ -150,24 +146,25 @@ Now look at the same pages with ONNX layout detection:
 
 The ONNX model (RT-DETR) detects 17 element types: text, table, section_header, picture, formula, code, list_item, caption, footnote, and more.
 
-### 03-full-pipeline: The composable stack
+### 03-pipeline: The composable stack
 
-This one shows the full MEDI `IngestionPipeline` composition:
+This one shows the MEDI `IngestionPipeline` composition:
 
 ```
-PdfPigReader (ONNX segmenter, Hybrid mode)
-  -> VisionOcrEnricher (vision LLM extracts text from page images)
-  -> VisionTableEnricher (vision LLM converts tables to markdown)
-  -> SemanticSimilarityChunker (embedding-based chunk boundaries)
-  -> ContextualChunkEnricher (LLM generates per-chunk summaries)
+PdfPigReader (ONNX segmenter)
+  -> SectionChunker (section-aware token boundaries)
   -> VectorStoreWriter (InMemory store)
 ```
 
-Every component is independently swappable:
+Same ONNX extraction as 02-onnx, but routed through the composable MEDI pipeline. Every component is independently swappable:
+- Swap the reader (`PdfPigReader` or any `IIngestionReader`)
+- Swap the chunker (`SectionChunker`, `SemanticSimilarityChunker`, `HeaderChunker`)
 - Swap the segmenter (`OnnxPageSegmenter` or PdfPig built-ins)
 - Swap the LLM provider (Azure OpenAI, Ollama, any `IChatClient`)
 - Swap the vector store (InMemory, Qdrant, SQL Server, Cosmos)
-- Add or remove enrichers as needed
+- Add or remove enrichers as needed (vision OCR, table extraction, contextual summaries)
+
+The code includes commented-out enricher configuration showing how to add vision LLM processing for image-heavy or scanned documents by switching to Hybrid mode and adding `VisionOcrEnricher`, `VisionTableEnricher`, and `ContextualChunkEnricher`.
 
 ## Packages used
 
@@ -176,6 +173,6 @@ Every component is independently swappable:
 | `UglyToad.PdfPig` | local-packages | PDF parsing, text extraction, word bounding boxes |
 | `UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx` | local-packages | ONNX-powered `IPageSegmenter` with RT-DETR layout model |
 | `UglyToad.PdfPig.DataIngestion` | local-packages | MEDI bridge: `PdfPigReader`, vision enrichers, contextual chunk enricher |
-| `Microsoft.Extensions.DataIngestion` | nuget.org | `IngestionPipeline`, `SemanticSimilarityChunker`, `VectorStoreWriter` |
+| `Microsoft.Extensions.DataIngestion` | nuget.org | `IngestionPipeline`, `SectionChunker`, `SemanticSimilarityChunker`, `VectorStoreWriter` |
 | `Microsoft.Extensions.AI` | nuget.org | `IChatClient`, `IEmbeddingGenerator` abstractions |
 | `Microsoft.SemanticKernel.Connectors.InMemory` | nuget.org | In-memory vector store for the demo |
