@@ -1,6 +1,33 @@
-# AI Chat with Custom Data
+# PdfAIngest
 
-This project is an AI chat application that demonstrates how to chat with custom data using an AI language model. Please note that this template is currently in an early preview stage. If you have feedback, please take a [brief survey](https://aka.ms/dotnet-chat-templatePreview2-survey).
+PDF ingestion for .NET AI applications. This repo contains two things:
+
+## Demo: PDF Ingestion Comparison
+
+The [`demo/`](demo/) directory has three standalone apps that compare progressive PDF ingestion approaches for RAG pipelines. Same PDF, same queries, different extraction strategies.
+
+| App | What it does |
+|-----|-------------|
+| `01-naive.cs` | Flat `page.Text` extraction + fixed-size chunks |
+| `02-onnx-layout.cs` | ONNX layout detection (RT-DETR) + block-based chunks |
+| `03-full-pipeline.cs` | MEDI IngestionPipeline with element type metadata, MetadataAwareSectionChunker, type-aware ContextualChunkEnricher |
+
+```bash
+cd demo
+dotnet run 01-naive.cs
+dotnet run 02-onnx-layout.cs
+dotnet run 03-full-pipeline.cs
+```
+
+See [`demo/README.md`](demo/README.md) for full setup, comparison metrics, and architecture docs.
+
+## Reference App: AI Chat with Custom Data
+
+The Aspire-based web app (`PdfAIngest.Web/`) is a full RAG chat UI that demonstrates chatting with PDF content. See setup instructions below.
+
+---
+
+# Reference App Setup
 
 >[!NOTE]
 > Before running this project you need to configure the API keys or endpoints for the providers you have chosen. See below for details specific to your choices.
