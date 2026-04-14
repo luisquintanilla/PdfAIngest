@@ -31,14 +31,21 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx.Models;
 //  03-pipeline: MEDI IngestionPipeline + PdfPig + ONNX
 //  Composable data ingestion pipeline:
 //    PdfPigReader (ONNX layout detection)
-//    → SemanticSimilarityChunker
+//    → SectionChunker
+//    → ContextualChunkEnricher (LLM per-chunk summaries)
 //    → VectorStoreWriter (InMemory)
 //
 //  Same ONNX extraction as 02-onnx but through the MEDI
 //  IngestionPipeline. Every component is swappable via interfaces.
 //
+//  The ContextualChunkEnricher generates retrieval-optimized
+//  summaries stored as chunk metadata. With hybrid search (e.g.
+//  Azure AI Search), these summaries participate in keyword
+//  matching alongside vector similarity.
+//
 //  To add vision LLM enrichment for image-heavy or scanned pages,
-//  uncomment the enricher sections below and switch to Hybrid mode.
+//  uncomment the vision enricher sections below and switch to
+//  Hybrid mode.
 // ═══════════════════════════════════════════════════════════════
 
 var pdfPath = ResolvePdf(args);
@@ -67,6 +74,7 @@ Console.WriteLine("━━━ Pipeline Components ━━━");
 Console.WriteLine();
 
 var azureClient = new AzureOpenAIClient(new Uri(endpoint), new DefaultAzureCredential());
+IChatClient chatClient = azureClient.GetChatClient("chat").AsIChatClient();
 IEmbeddingGenerator<string, Embedding<float>> rawEmbeddingGenerator =
     azureClient.GetEmbeddingClient("embedding").AsIEmbeddingGenerator();
 
@@ -121,6 +129,7 @@ using var writer = new VectorStoreWriter<string>(
         DistanceFunction = DistanceFunction.CosineSimilarity
     });
 Console.WriteLine("  ✓ Writer:     VectorStoreWriter → InMemory");
+Console.WriteLine("  ✓ Enricher:   ContextualChunkEnricher (per-chunk summaries)");
 Console.WriteLine();
 
 // ─── Pipeline composition ──────────────────────────────────────
@@ -128,6 +137,7 @@ Console.WriteLine("━━━ Pipeline Composition ━━━");
 Console.WriteLine();
 Console.WriteLine("  PdfPigReader (ONNX segmenter)");
 Console.WriteLine("    → SectionChunker (token-based, section-aware)");
+Console.WriteLine("    → ContextualChunkEnricher (LLM summaries → metadata)");
 Console.WriteLine("    → VectorStoreWriter (InMemory)");
 Console.WriteLine();
 
@@ -135,28 +145,23 @@ using var pipeline = new IngestionPipeline<string>(
     reader: reader,
     chunker: chunker,
     writer: writer,
-    loggerFactory: loggerFactory);
+    loggerFactory: loggerFactory)
+{
+    ChunkProcessors =
+    {
+        new ContextualChunkEnricher(chatClient)
+    }
+};
 
 // ─── Optional: Add vision enrichment for image-heavy / scanned pages ──
 // Uncomment below and switch reader to PdfReadingMode.Hybrid.
-// You can also swap the chunker to SemanticSimilarityChunker for
-// embedding-based chunk boundaries (requires IEmbeddingGenerator).
+// Vision enrichers send page images to a vision-capable LLM for OCR
+// and table extraction — useful when pages contain scanned content
+// or complex tables that native text extraction can't capture.
 //
-// IChatClient chatClient = azureClient.GetChatClient("chat").AsIChatClient();
 // var reader = new PdfPigReader(segmenter, PdfReadingMode.Hybrid);
-// var chunker = new SemanticSimilarityChunker(embeddingGenerator, chunkerOptions);
-// using var pipeline = new IngestionPipeline<string>(reader, chunker, writer, loggerFactory)
-// {
-//     DocumentProcessors =
-//     {
-//         new VisionOcrEnricher(chatClient),    // Vision LLM extracts text from page images
-//         new VisionTableEnricher(chatClient)   // Vision LLM converts tables to markdown
-//     },
-//     ChunkProcessors =
-//     {
-//         new ContextualChunkEnricher(chatClient) // LLM generates per-chunk summaries
-//     }
-// };
+// pipeline.DocumentProcessors.Add(new VisionOcrEnricher(chatClient));
+// pipeline.DocumentProcessors.Add(new VisionTableEnricher(chatClient));
 
 // ─── Pipeline execution ────────────────────────────────────────
 Console.WriteLine("━━━ Ingestion ━━━");
@@ -194,11 +199,46 @@ try { Directory.Delete(tempDir, true); } catch { }
 
 Console.WriteLine();
 
-// ─── Section C: Retrieval ──────────────────────────────────────
-Console.WriteLine("━━━ Search Results ━━━");
+// ─── Record Preview: Show enriched metadata ────────────────────
+Console.WriteLine("━━━ Record Preview ━━━");
+Console.WriteLine();
+Console.WriteLine("  Sample records showing what the enricher produces:");
 Console.WriteLine();
 
 var collection = writer.VectorStoreCollection;
+
+// Use a broad search to retrieve sample records for preview
+int previewCount = 0;
+await foreach (var result in collection.SearchAsync("printer specifications", top: 2))
+{
+    previewCount++;
+
+    var content = result.Record.TryGetValue("content", out var c) ? c?.ToString() ?? "" : "";
+    var contentPreview = content.Replace("\n", " ");
+    if (contentPreview.Length > 150) contentPreview = contentPreview[..150] + "...";
+
+    var hasSummary = result.Record.TryGetValue("contextual_summary", out var summary)
+        && !string.IsNullOrEmpty(summary?.ToString());
+
+    Console.WriteLine($"  Record {previewCount}:");
+    Console.WriteLine($"    Content:  \"{contentPreview}\"");
+    if (hasSummary)
+        Console.WriteLine($"    Summary:  \"{summary}\"");
+    else
+        Console.WriteLine($"    Summary:  (none)");
+    Console.WriteLine();
+}
+
+Console.WriteLine("  Note: Contextual summaries are stored as chunk metadata.");
+Console.WriteLine("  In this InMemory demo, only the content vector is searched.");
+Console.WriteLine("  With hybrid search (Azure AI Search, Elasticsearch), summaries");
+Console.WriteLine("  participate in keyword matching alongside vector similarity —");
+Console.WriteLine("  improving recall for queries that match summary terminology.");
+Console.WriteLine();
+
+// ─── Section C: Retrieval ──────────────────────────────────────
+Console.WriteLine("━━━ Search Results ━━━");
+Console.WriteLine();
 
 string[] queries =
 [

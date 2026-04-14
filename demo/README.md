@@ -31,7 +31,7 @@ We use the HP Color LaserJet 4550/4500 service manual (382 pages, 57MB). Instead
 |-----|----------|----------------|
 | **01-naive.cs** | `page.Text` + fixed-size character chunks | Baseline. Flat text, no structure. |
 | **02-onnx-layout.cs** | `OnnxPageSegmenter` (RT-DETR) + block-based chunks | ML layout detection identifies text blocks. Chunks follow document structure. |
-| **03-full-pipeline.cs** | MEDI `IngestionPipeline` + PdfPig + ONNX | Same ONNX extraction through the composable MEDI pipeline. Every component is swappable via interfaces. Vision LLM enrichers available as optional add-ons. |
+| **03-full-pipeline.cs** | MEDI `IngestionPipeline` + PdfPig + ONNX | Same ONNX extraction through the composable MEDI pipeline. ContextualChunkEnricher generates per-chunk summaries stored as metadata. Vision LLM enrichers available as optional add-ons. |
 
 ## Prerequisites
 
@@ -69,7 +69,7 @@ dotnet run 02-onnx-layout.cs
 dotnet run 03-full-pipeline.cs
 ```
 
-Apps 01 and 02 run extraction + chunking without Azure OpenAI (retrieval section needs it). App 03 needs Azure OpenAI for embedding only (no chat model required). Runs ~30s.
+Apps 01 and 02 run extraction + chunking without Azure OpenAI (retrieval section needs it). App 03 needs Azure OpenAI for embedding and chat (ContextualChunkEnricher uses chat for per-chunk summaries). Runs ~65s.
 
 ## Results comparison
 
@@ -86,9 +86,9 @@ All three apps process the same 9 curated pages from the HP LaserJet 4550 servic
 | Page 1 cover text | `hpcolor LaserJet4550/4500 seriesservicemanualachieve` | `hp color LaserJet 4550/4500 series service manual` | Same as ONNX (same PdfPigReader + ONNX segmenter) |
 | Page 7 TOC (5,670 chars) | Dumped into ~11 chunks of dot-leader noise | Separated into content blocks | Same separation (section-aware boundaries) |
 | Table pages (24, 31) | Flat text, structure lost | Block-level preservation | Same block-level extraction |
-| Image pages (101, 146, 202, 323) | Text extraction only | Text extraction only | Text extraction (vision enrichers available as add-ons) |
+| Image pages (101, 146, 202, 323) | Text extraction only | Text extraction only | Text extraction + contextual summaries (vision enrichers available as add-ons) |
 
-**What this shows:** ONNX layout detection produces fewer, more coherent chunks in both 02-onnx and 03-pipeline. The pipeline uses the same PdfPigReader with ONNX segmenter, but routes it through the MEDI `IngestionPipeline` composable architecture. Vision LLM enrichers can be optionally added for image-heavy or scanned documents.
+**What this shows:** ONNX layout detection produces fewer, more coherent chunks in both 02-onnx and 03-pipeline. The pipeline uses the same PdfPigReader with ONNX segmenter, but routes it through the MEDI `IngestionPipeline` composable architecture. The ContextualChunkEnricher generates a retrieval-optimized summary for each chunk, stored as metadata. Vision LLM enrichers can be optionally added for image-heavy or scanned documents.
 
 ### Retrieval scores (cosine similarity, top-1 result)
 
@@ -119,9 +119,9 @@ All three apps process the same 9 curated pages from the HP LaserJet 4550 servic
 | Chunk boundaries | Fixed character window | TextBlock boundaries | Section-aware (SectionChunker) |
 | Image content | Invisible | Invisible | Optional: vision LLM enrichers |
 | Table content | Flat text, structure lost | Block-level preservation | Block-level + optional markdown extraction |
-| Chunk enrichment | None | None | Optional: contextual summaries |
-| Processing time | ~10s | ~15s | ~30s |
-| Azure OpenAI needed | Embedding only | Embedding only | Embedding only (Chat optional for enrichers) |
+| Chunk enrichment | None | None | Active: contextual summaries (metadata) |
+| Processing time | ~10s | ~15s | ~65s |
+| Azure OpenAI needed | Embedding only | Embedding only | Embedding + Chat (for enricher) |
 | Composable | No (hardcoded) | Partial (swappable segmenter) | Fully (every component swappable via interfaces) |
 
 ## What to look for
@@ -153,10 +153,13 @@ This one shows the MEDI `IngestionPipeline` composition:
 ```
 PdfPigReader (ONNX segmenter)
   -> SectionChunker (section-aware token boundaries)
+  -> ContextualChunkEnricher (LLM summaries -> metadata)
   -> VectorStoreWriter (InMemory store)
 ```
 
-Same ONNX extraction as 02-onnx, but routed through the composable MEDI pipeline. Every component is independently swappable:
+Same ONNX extraction as 02-onnx, but routed through the composable MEDI pipeline with an active enricher. The **Record Preview** section shows what the enricher produces: each chunk gets a retrieval-optimized contextual summary stored as metadata. In this InMemory demo, only the content vector is searched (scores match ONNX). With hybrid search (Azure AI Search, Elasticsearch), those summaries participate in keyword matching alongside vector similarity.
+
+Every component is independently swappable:
 - Swap the reader (`PdfPigReader` or any `IIngestionReader`)
 - Swap the chunker (`SectionChunker`, `SemanticSimilarityChunker`, `HeaderChunker`)
 - Swap the segmenter (`OnnxPageSegmenter` or PdfPig built-ins)
@@ -164,7 +167,7 @@ Same ONNX extraction as 02-onnx, but routed through the composable MEDI pipeline
 - Swap the vector store (InMemory, Qdrant, SQL Server, Cosmos)
 - Add or remove enrichers as needed (vision OCR, table extraction, contextual summaries)
 
-The code includes commented-out enricher configuration showing how to add vision LLM processing for image-heavy or scanned documents by switching to Hybrid mode and adding `VisionOcrEnricher`, `VisionTableEnricher`, and `ContextualChunkEnricher`.
+The code includes commented-out vision enricher configuration showing how to add VisionOcrEnricher and VisionTableEnricher for image-heavy or scanned documents by switching to Hybrid mode.
 
 ## Packages used
 
