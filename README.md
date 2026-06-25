@@ -48,7 +48,7 @@ The web app reads PDFs through `OcrDocumentReader(IOcrClient)` backed by keyless
 Do not commit endpoints or keys. In Development, set the Foundry endpoint with user secrets:
 
 ```bash
-/home/luquinta/.dotnet/dotnet user-secrets set "FoundryOcr:Endpoint" "https://<your-foundry-account>.services.ai.azure.com" --project PdfAIngest.Web/PdfAIngest.Web.csproj
+dotnet user-secrets set "FoundryOcr:Endpoint" "https://<your-foundry-account>.services.ai.azure.com" --project PdfAIngest.Web/PdfAIngest.Web.csproj
 ```
 
 `FoundryOcr:Model` is optional and defaults to `mistral-ocr-4-0`. The app uses `DefaultAzureCredential`
