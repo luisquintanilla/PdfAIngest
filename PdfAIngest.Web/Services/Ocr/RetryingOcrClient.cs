@@ -1,5 +1,8 @@
 namespace PdfAIngest.Web.Services.Ocr;
 
+using System.Diagnostics;
+using Microsoft.Extensions.Logging;
+
 /// <summary>
 /// Base class for IOcrClient middleware — the DelegatingChatClient analog. Cross-cutting concerns
 /// (retry, caching, telemetry) are composed by wrapping the interface, not re-coded per provider.
@@ -11,8 +14,9 @@ public abstract class DelegatingOcrClient(IOcrClient inner) : IOcrClient
     protected IOcrClient Inner { get; } = inner;
 
     public virtual Task<OcrResult> GetTextAsync(
-        Stream document, string mediaType, OcrOptions? options = null, CancellationToken cancellationToken = default)
-        => Inner.GetTextAsync(document, mediaType, options, cancellationToken);
+        Stream document, string mediaType, OcrOptions? options = null,
+        IProgress<OcrProgress>? progress = null, CancellationToken cancellationToken = default)
+        => Inner.GetTextAsync(document, mediaType, options, progress, cancellationToken);
 
     public virtual object? GetService(Type serviceType, object? serviceKey = null)
         => serviceType.IsInstanceOfType(this) ? this : Inner.GetService(serviceType, serviceKey);
@@ -31,7 +35,8 @@ public sealed class RetryingOcrClient(
     private readonly TimeSpan _baseDelay = baseDelay ?? TimeSpan.FromSeconds(3);
 
     public override async Task<OcrResult> GetTextAsync(
-        Stream document, string mediaType, OcrOptions? options = null, CancellationToken cancellationToken = default)
+        Stream document, string mediaType, OcrOptions? options = null,
+        IProgress<OcrProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         // The stream must be replayable across attempts; buffer it once.
         byte[] buffer;
@@ -46,12 +51,45 @@ public sealed class RetryingOcrClient(
             try
             {
                 using var replay = new MemoryStream(buffer, writable: false);
-                return await Inner.GetTextAsync(replay, mediaType, options, cancellationToken).ConfigureAwait(false);
+                return await Inner.GetTextAsync(replay, mediaType, options, progress, cancellationToken).ConfigureAwait(false);
             }
             catch (OcrException ex) when (ex.Transient && attempt < maxAttempts)
             {
                 await Task.Delay(_baseDelay * attempt, cancellationToken).ConfigureAwait(false);
             }
+        }
+    }
+}
+
+/// <summary>
+/// Logs each OCR call (engine, media type, page count, elapsed) — the LoggingChatClient analog. Composed
+/// via <see cref="OcrClientBuilderExtensions.UseLogging"/>, so it is provider-agnostic: the same logging
+/// stage wraps any engine. <see cref="UseLogging"/> resolves the <see cref="ILoggerFactory"/> from DI when
+/// one isn't supplied, exactly like M.E.AI's UseLogging.
+/// </summary>
+public sealed class LoggingOcrClient(IOcrClient inner, ILogger logger) : DelegatingOcrClient(inner)
+{
+    public override async Task<OcrResult> GetTextAsync(
+        Stream document, string mediaType, OcrOptions? options = null,
+        IProgress<OcrProgress>? progress = null, CancellationToken cancellationToken = default)
+    {
+        logger.LogInformation("OCR invoked: mediaType={MediaType}, model={Model}", mediaType, options?.ModelId);
+        long start = Stopwatch.GetTimestamp();
+        try
+        {
+            OcrResult result = await base
+                .GetTextAsync(document, mediaType, options, progress, cancellationToken)
+                .ConfigureAwait(false);
+            logger.LogInformation(
+                "OCR completed: source={Source}, pages={Pages}, elapsed={ElapsedMs}ms",
+                result.OcrSource, result.Pages.Count, (int)Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "OCR failed after {ElapsedMs}ms",
+                (int)Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            throw;
         }
     }
 }

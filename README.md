@@ -42,6 +42,19 @@ This incompatibility can be addressed by upgrading to Docker Desktop 4.41.1. See
 
 # Configure the AI Model Provider
 
+## Configure the document-AI OCR reader
+
+The web app reads PDFs through `OcrDocumentReader(IOcrClient)` backed by keyless Foundry Mistral OCR.
+Do not commit endpoints or keys. In Development, set the Foundry endpoint with user secrets:
+
+```bash
+/home/luquinta/.dotnet/dotnet user-secrets set "FoundryOcr:Endpoint" "https://<your-foundry-account>.services.ai.azure.com" --project PdfAIngest.Web/PdfAIngest.Web.csproj
+```
+
+`FoundryOcr:Model` is optional and defaults to `mistral-ocr-4-0`. The app uses `DefaultAzureCredential`
+for Entra/managed identity authentication. The OCR primitives are aligned to the local preview2 feed
+(`Microsoft.Extensions.DataIngestion*` and `Microsoft.Extensions.AI*` `10.8.0-dev`) declared in `nuget.config`.
+
 ## Setting up a local environment for Ollama
 This project is configured to run Ollama in a Docker container. Docker Desktop must be installed and running for the project to run successfully. An Ollama container will automatically start when running the application.
 

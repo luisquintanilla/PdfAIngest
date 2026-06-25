@@ -5,7 +5,6 @@ using Microsoft.Extensions.DataIngestion.Chunkers;
 using Microsoft.Extensions.VectorData;
 using Microsoft.ML.Tokenizers;
 using PdfAIngest.Web.Services.Ocr;
-using UglyToad.PdfPig.DataIngestion.Processors;
 
 namespace PdfAIngest.Web.Services.Ingestion;
 
@@ -14,22 +13,23 @@ public class DataIngestor(
     ILoggerFactory loggerFactory,
     IConfiguration configuration,
     VectorStore vectorStore,
-    IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator,
-    IChatClient chatClient)
+    IEmbeddingGenerator<string, Embedding<float>> embeddingGenerator)
 {
     public async Task IngestDataAsync(DirectoryInfo directory, string searchPattern)
     {
-        using var writer = new VectorStoreWriter<string>(vectorStore, dimensionCount: IngestedChunk.VectorDimensions, new()
+        var collection = vectorStore.GetIngestionRecordCollection<IngestedChunk>(
+            IngestedChunk.CollectionName,
+            IngestedChunk.VectorDimensions,
+            IngestedChunk.VectorDistanceFunction);
+
+        using var writer = new VectorStoreWriter<IngestedChunk>(collection, new()
         {
-            CollectionName = IngestedChunk.CollectionName,
-            DistanceFunction = IngestedChunk.VectorDistanceFunction,
             IncrementalIngestion = false,
         });
 
         // The document-AI lane, keyless. The engine (FoundryMistralOcrClient) is a swappable building
-        // block behind IOcrClient — wrapped in RetryingOcrClient for the transient Foundry 503 — and
-        // composed into the provider-agnostic OcrDocumentReader. No VisionOnly flag, no per-engine
-        // reader. Swap in AzureDocumentIntelligenceClient / a VisionLlmOcrClient and nothing else moves.
+        // block behind IOcrClient, composed with retry + logging middleware through the IChatClient-style
+        // builder, then injected into the provider-agnostic OcrDocumentReader. Swap the client and nothing else moves.
         //
         // The endpoint comes from configuration (user secrets in Development) — never hardcoded or
         // committed. Set it with:
@@ -39,29 +39,39 @@ public class DataIngestor(
                 "Missing config 'FoundryOcr:Endpoint'. Set it via user secrets: " +
                 "dotnet user-secrets set \"FoundryOcr:Endpoint\" \"https://<your-foundry-account>.services.ai.azure.com\"");
         string ocrModel = configuration["FoundryOcr:Model"] ?? "mistral-ocr-4-0";
-        IOcrClient ocrClient = new RetryingOcrClient(
-            new FoundryMistralOcrClient(new Uri(foundryEndpoint), new DefaultAzureCredential(), ocrModel));
+        IOcrClient ocrClient = new FoundryMistralOcrClient(new Uri(foundryEndpoint), new DefaultAzureCredential(), ocrModel)
+            .AsBuilder()
+            .UseRetry()
+            .UseLogging(loggerFactory)
+            .Build();
         var pdfReader = new OcrDocumentReader(ocrClient);
 
-        using var pipeline = new IngestionPipeline<string>(
+        using var pipeline = new IngestionPipeline(
             reader: new DocumentReader(directory, pdfReader),
-            chunker: new SemanticSimilarityChunker(embeddingGenerator, new(TiktokenTokenizer.CreateForModel("gpt-4o"))),
+            chunker: new SemanticSimilarityChunker(new TextContentEmbeddingGenerator(embeddingGenerator), new(TiktokenTokenizer.CreateForModel("gpt-4o"))),
             writer: writer,
-            loggerFactory: loggerFactory)
-        {
-            // VisionOcrEnricher / VisionTableEnricher are retired: Mistral OCR returns structured
-            // markdown + native tables directly, so chat-VLM transcription is no longer needed.
-            // (A vision LLM's remaining honest role — figure/chart *understanding* — would live as a
-            // separate IChatClient enricher, distinct from OCR transcription.)
-            ChunkProcessors =
-            {
-                new ContextualChunkEnricher(chatClient)
-            }
-        };
+            loggerFactory: loggerFactory);
 
         await foreach (var result in pipeline.ProcessAsync(directory, searchPattern))
         {
             logger.LogInformation("Completed processing '{id}'. Succeeded: '{succeeded}'.", result.DocumentId, result.Succeeded);
+        }
+    }
+
+    private sealed class TextContentEmbeddingGenerator(
+        IEmbeddingGenerator<string, Embedding<float>> inner) : IEmbeddingGenerator<TextContent, Embedding<float>>
+    {
+        public Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(
+            IEnumerable<TextContent> values,
+            EmbeddingGenerationOptions? options = null,
+            CancellationToken cancellationToken = default)
+            => inner.GenerateAsync(values.Select(value => value.Text ?? string.Empty), options, cancellationToken);
+
+        public object? GetService(Type serviceType, object? serviceKey = null)
+            => serviceType.IsInstanceOfType(this) ? this : inner.GetService(serviceType, serviceKey);
+
+        public void Dispose()
+        {
         }
     }
 }

@@ -6,13 +6,11 @@ namespace PdfAIngest.Web.Services.Ingestion;
 /// <summary>
 /// The media-type router. The PDF lane now goes through the provider-agnostic
 /// <see cref="OcrDocumentReader"/> over an injected <see cref="IOcrClient"/> (Foundry Mistral OCR,
-/// keyless) — the document-AI "depth" lane — instead of PdfPigReader's retired VisionOnly mode.
+/// keyless) — the document-AI "depth" lane.
 ///
-/// VisionOnly is gone on purpose: "use a VLM end-to-end" is not a backend reading mode, it is a
-/// different reader. The engine is now a swappable building block behind the IOcrClient contract,
-/// not a flag on the PDF backend (see ANALYSIS.md in the mistral-ocr-medi spike). Born-digital and
-/// hybrid PDFs still belong on PdfPigReader {TextOnly, Hybrid}; this app routes the high-fidelity
-/// document-AI lane.
+/// End-to-end OCR is modeled as a different reader. The engine is now a swappable building block
+/// behind the IOcrClient contract, not a flag on the PDF backend. Born-digital and hybrid PDFs
+/// still belong on PdfPigReader {TextOnly, Hybrid}; this app routes the high-fidelity document-AI lane.
 /// </summary>
 internal sealed class DocumentReader(DirectoryInfo rootDirectory, IngestionDocumentReader pdfReader) : IngestionDocumentReader
 {

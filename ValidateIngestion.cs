@@ -1,7 +1,7 @@
 #:package UglyToad.PdfPig.DataIngestion@0.1.0
-#:package Microsoft.Extensions.AI@10.5.0-preview.1.26181.4
+#:package Microsoft.Extensions.AI@10.8.0-dev
 #:package Microsoft.Extensions.AI.OpenAI@10.5.0-preview.1.26181.4
-#:package Microsoft.Extensions.DataIngestion@10.5.0-preview.1.26181.4
+#:package Microsoft.Extensions.DataIngestion@10.8.0-dev
 #:package Microsoft.Extensions.DataIngestion.Markdig@10.5.0-preview.1.26181.4
 #:package Azure.AI.OpenAI@2.9.0-beta.1
 #:package Azure.Identity@1.20.0
@@ -30,7 +30,7 @@ Console.WriteLine("╚═══════════════════�
 Console.WriteLine();
 
 // ─── Stage 1: PDF Reading (no LLM needed) ──────────────────────────────────
-Console.WriteLine("━━━ Stage 1: PDF Reading (PdfPigReader VisionOnly) ━━━");
+Console.WriteLine("━━━ Stage 1: PDF Reading (PdfPigReader text extraction) ━━━");
 IngestionDocument? document = null;
 try
 {
@@ -41,53 +41,27 @@ try
         return 1;
     }
 
-    var reader = new PdfPigReader(mode: PdfReadingMode.VisionOnly);
+    var reader = new PdfPigReader();
     using var pdfStream = File.OpenRead(pdfPath);
     document = await reader.ReadAsync(pdfStream, "test.pdf", "application/pdf");
 
     Console.WriteLine($"  ✓ Document read successfully");
     Console.WriteLine($"    Sections: {document.Sections.Count}");
 
-    int pagesWithImage = 0;
-    int placeholderCount = 0;
-
     foreach (var section in document.Sections)
     {
-        bool hasImage = section.HasMetadata &&
-                        section.Metadata.TryGetValue("page_image", out var imgObj) &&
-                        imgObj is byte[];
-        if (hasImage) pagesWithImage++;
-
         foreach (var element in section.Elements)
         {
-            bool isPlaceholder = element.HasMetadata && element.Metadata.ContainsKey("placeholder");
-            if (isPlaceholder) placeholderCount++;
-
             var textPreview = string.IsNullOrEmpty(element.Text)
                 ? "(empty)"
                 : element.Text[..Math.Min(60, element.Text.Length)] + "...";
 
-            Console.WriteLine($"    Page {section.PageNumber}: placeholder={isPlaceholder}, text='{textPreview}'");
-        }
-
-        // Save first page image to disk for visual inspection
-        if (hasImage && pagesWithImage == 1)
-        {
-            var imageBytes = (byte[])section.Metadata["page_image"];
-            var imagePath = Path.Combine(outputDir, "page1_rendered.png");
-            await File.WriteAllBytesAsync(imagePath, imageBytes);
-            Console.WriteLine($"  ✓ Page 1 image saved: {imagePath} ({imageBytes.Length:N0} bytes)");
+            Console.WriteLine($"    Page {section.PageNumber}: text='{textPreview}'");
         }
     }
 
-    Console.WriteLine($"  Summary: {document.Sections.Count} pages, {pagesWithImage} with images, {placeholderCount} placeholders");
-
-    if (pagesWithImage == 0)
-        Console.WriteLine("  ✗ FAIL: No page images rendered — VisionOcrEnricher will have nothing to OCR!");
-    else if (placeholderCount == 0)
-        Console.WriteLine("  ✗ FAIL: No placeholder elements — VisionOcrEnricher won't process any elements!");
-    else
-        Console.WriteLine("  ✓ PASS: Pages have images and placeholder elements");
+    Console.WriteLine($"  Summary: {document.Sections.Count} pages");
+    Console.WriteLine("  ✓ PASS: Document read successfully");
 }
 catch (Exception ex)
 {

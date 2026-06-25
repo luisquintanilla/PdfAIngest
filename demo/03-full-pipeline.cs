@@ -2,8 +2,8 @@
 #:package UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx@0.2.0
 #:package UglyToad.PdfPig.DataIngestion@0.2.0
 #:package Microsoft.ML.OnnxRuntime@1.22.0
-#:package Microsoft.Extensions.DataIngestion@10.5.0-preview.1.26181.4
-#:package Microsoft.Extensions.AI@10.5.0-preview.1.26181.4
+#:package Microsoft.Extensions.DataIngestion@10.8.0-dev
+#:package Microsoft.Extensions.AI@10.8.0-dev
 #:package Microsoft.Extensions.AI.OpenAI@10.5.0-preview.1.26181.4
 #:package Microsoft.SemanticKernel.Connectors.InMemory@1.74.0-preview
 #:package Microsoft.Extensions.VectorData.Abstractions@10.1.0
@@ -48,9 +48,8 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx.Models;
 //  and general text gets generic prompts. Summaries are stored as
 //  chunk metadata for hybrid search.
 //
-//  To add vision LLM enrichment for image-heavy or scanned pages,
-//  uncomment the vision enricher sections below and switch to
-//  Hybrid mode.
+//  The web app's deeper scanned-document lane uses OcrDocumentReader
+//  over an injected IOcrClient (Foundry Mistral OCR by default).
 // ═══════════════════════════════════════════════════════════════
 
 var pdfPath = ResolvePdf(args);
@@ -327,4 +326,3 @@ static string ResolveModel(string[] args)
     Environment.Exit(1);
     return null!;
 }
-

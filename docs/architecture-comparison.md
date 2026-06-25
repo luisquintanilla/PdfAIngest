@@ -11,11 +11,11 @@ The standard [`AIChatWeb-CSharp` template](https://github.com/dotnet/extensions/
 
 Both work well for *digitally-authored PDFs* — documents where text was typed, not scanned. But for the documents that organizations actually need to process — scanned invoices, legacy archives, forms filled out by hand — the result is often empty text, garbled layouts, or missing tables. Garbage in, garbage out.
 
-## The Vision: Let the LLM See the Document
+## The Direction: Use a document-AI reader for deep OCR
 
-What if, instead of trying to reconstruct text from a PDF's internal structures, we simply **rendered the page as an image and let a vision-capable LLM read it** — the same way a human would?
+What if, instead of trying to reconstruct text from a PDF's internal structures, we route difficult PDFs through a provider-agnostic OCR/document-AI reader?
 
-This is the core insight behind PdfPig's `VisionOnly` reading mode. Every page is rendered as a PNG image. Every image is sent to a vision LLM for OCR. The model sees the page *as it was intended to be seen* — headers, tables, footnotes, watermarks, handwriting — and extracts text with layout awareness that no rule-based parser can match.
+That is now modeled as `OcrDocumentReader(IOcrClient)`. The reader composes an injected engine such as keyless Foundry Mistral OCR, Mistral direct, Azure Document Intelligence, or a vision-LLM fallback. The API preserves markdown, tables, progress, and polygon regions without adding a PDF reading-mode flag.
 
 PdfPig supports a spectrum of reading modes:
 
@@ -23,9 +23,9 @@ PdfPig supports a spectrum of reading modes:
 |------|-------------|----------|
 | **TextOnly** | Native PDF text extraction | Clean, digitally-authored PDFs |
 | **Hybrid** | Native text + page images for scanned pages | Mixed documents |
-| **VisionOnly** | All pages rendered as images, no native extraction | Scanned docs, complex layouts, forms |
+| **Document AI reader** | `OcrDocumentReader` over an injected `IOcrClient` | Scanned docs, complex layouts, forms |
 
-`VisionOnly` is the most powerful — and the approach explored in this sample.
+The document-AI reader is the high-fidelity lane explored in this sample.
 
 ## Architecture: How It All Fits Together
 

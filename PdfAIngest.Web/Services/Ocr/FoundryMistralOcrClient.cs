@@ -43,6 +43,7 @@ public sealed class FoundryMistralOcrClient : IOcrClient, IDisposable
         Stream document,
         string mediaType,
         OcrOptions? options = null,
+        IProgress<OcrProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         AccessToken token = await _credential
@@ -97,7 +98,15 @@ public sealed class FoundryMistralOcrClient : IOcrClient, IDisposable
             .ParseAsync(await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        return MistralOcrWire.Parse(json.RootElement, ocrSource: "foundry-mistral-ocr", fallbackModel: model);
+        OcrResult result = MistralOcrWire.Parse(json.RootElement, ocrSource: "foundry-mistral-ocr", fallbackModel: model);
+        // Sync engine: one terminal progress update so LRO and sync engines look the same to callers.
+        progress?.Report(new OcrProgress
+        {
+            PagesProcessed = result.Pages.Count,
+            TotalPages = result.Pages.Count,
+            Status = "completed",
+        });
+        return result;
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null)
@@ -135,6 +144,7 @@ internal static class MistralOcrWire
             foreach (JsonElement p in pagesEl.EnumerateArray())
             {
                 int index = p.TryGetProperty("index", out var i) ? i.GetInt32() : pages.Count;
+                int pageNumber = index + 1;
                 string markdown = p.TryGetProperty("markdown", out var md) ? md.GetString() ?? "" : "";
 
                 var tables = new List<OcrTable>();
@@ -144,7 +154,11 @@ internal static class MistralOcrWire
                     {
                         string tmd = te.TryGetProperty("markdown", out var tm) ? tm.GetString() ?? ""
                             : te.ToString();
-                        tables.Add(new OcrTable(tmd) { BoundingBox = ReadBBox(te) });
+                        // Mistral emits a markdown/HTML table string (no structured cells) -> markdown fallback.
+                        tables.Add(new OcrTable(rowCount: 0, columnCount: 0, cells: null, markdownRepresentation: tmd)
+                        {
+                            BoundingRegion = ReadRegion(te, pageNumber),
+                        });
                     }
                 }
 
@@ -158,7 +172,7 @@ internal static class MistralOcrWire
                         blocks.Add(new OcrBlock(text)
                         {
                             Kind = be.TryGetProperty("type", out var bk) ? bk.GetString() : null,
-                            BoundingBox = ReadBBox(be),
+                            BoundingRegion = ReadRegion(be, pageNumber),
                             Confidence = ReadConfidence(be),
                         });
                     }
@@ -193,18 +207,19 @@ internal static class MistralOcrWire
         };
     }
 
-    private static OcrBoundingBox? ReadBBox(JsonElement el)
+    private static OcrBoundingRegion? ReadRegion(JsonElement el, int pageNumber)
     {
-        // Mistral blocks expose a bbox; field names vary by version, so probe a few shapes.
+        // Mistral blocks expose a 2-corner axis-aligned bbox; field names vary by version, so probe a few
+        // shapes, then convert rect -> 4-point clockwise polygon (the shared region primitive).
         if (el.TryGetProperty("bbox", out var bbox) && bbox.ValueKind == JsonValueKind.Object)
         {
-            double? l = GetNum(bbox, "x0", "left", "x_min");
-            double? t = GetNum(bbox, "y0", "top", "y_min");
-            double? r = GetNum(bbox, "x1", "right", "x_max");
-            double? b = GetNum(bbox, "y1", "bottom", "y_max");
+            double? l = GetNum(bbox, "x0", "left", "x_min", "top_left_x");
+            double? t = GetNum(bbox, "y0", "top", "y_min", "top_left_y");
+            double? r = GetNum(bbox, "x1", "right", "x_max", "bottom_right_x");
+            double? b = GetNum(bbox, "y1", "bottom", "y_max", "bottom_right_y");
             if (l is { } && t is { } && r is { } && b is { })
             {
-                return new OcrBoundingBox(l.Value, t.Value, r.Value, b.Value);
+                return OcrBoundingRegion.FromRectangle(pageNumber, l.Value, t.Value, r.Value, b.Value);
             }
         }
         return null;

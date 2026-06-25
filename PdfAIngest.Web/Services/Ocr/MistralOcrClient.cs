@@ -43,6 +43,7 @@ public sealed class MistralOcrClient : IOcrClient, IDisposable
         Stream document,
         string mediaType,
         OcrOptions? options = null,
+        IProgress<OcrProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
         using var ms = new MemoryStream();
@@ -84,7 +85,9 @@ public sealed class MistralOcrClient : IOcrClient, IDisposable
             .ParseAsync(await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        return MistralOcrWire.Parse(json.RootElement, ocrSource: "mistral-direct-ocr", fallbackModel: model);
+        OcrResult result = MistralOcrWire.Parse(json.RootElement, ocrSource: "mistral-direct-ocr", fallbackModel: model);
+        progress?.Report(new OcrProgress { PagesProcessed = result.Pages.Count, TotalPages = result.Pages.Count, Status = "completed" });
+        return result;
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null)

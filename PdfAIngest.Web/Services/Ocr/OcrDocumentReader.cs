@@ -7,8 +7,8 @@ namespace PdfAIngest.Web.Services.Ocr;
 ///
 /// This is the LlamaParse-as-BaseReader shape: a hosted document-AI engine is a *reader*. It depends
 /// on the IOcrClient *contract*, so the same reader runs on Foundry Mistral OCR, Mistral-direct, Azure
-/// Document Intelligence, or a vision LLM — whatever you inject. There is no per-engine reader and no
-/// VisionOnly flag; the engine is a constructor argument.
+/// Document Intelligence, or a vision LLM — whatever you inject. There is no per-engine reader flag;
+/// the engine is a constructor argument.
 ///
 /// It maps the normalized OcrResult -&gt; IngestionDocument, setting element PageNumber + Metadata using
 /// the SAME key conventions PdfPigReader established (BoundingBox.*, element_type, ocr_source), so
@@ -21,7 +21,7 @@ public sealed class OcrDocumentReader(IOcrClient ocrClient, OcrOptions? options 
         Stream source, string identifier, string mediaType, CancellationToken cancellationToken = default)
     {
         OcrResult result = await ocrClient
-            .GetTextAsync(source, mediaType, options, cancellationToken)
+            .GetTextAsync(source, mediaType, options, progress: null, cancellationToken)
             .ConfigureAwait(false);
 
         var document = new IngestionDocument(identifier);
@@ -74,21 +74,27 @@ public sealed class OcrDocumentReader(IOcrClient ocrClient, OcrOptions? options 
                 {
                     blockPara.Metadata["confidence"] = bc;
                 }
-                AddBBox(blockPara.Metadata, block.BoundingBox);
+                AddRegion(blockPara.Metadata, block.BoundingRegion);
                 section.Elements.Add(blockPara);
             }
 
-            // Tables, already markdown — emitted as table elements so chunkers can keep them whole.
+            // Tables — prefer structured cells, fall back to markdown; emitted whole so chunkers keep them.
             foreach (OcrTable table in page.Tables)
             {
-                var tableEl = new IngestionDocumentParagraph(table.Markdown)
+                string tableMarkdown = table.ToMarkdown();
+                var tableEl = new IngestionDocumentParagraph(tableMarkdown)
                 {
-                    Text = table.Markdown,
+                    Text = tableMarkdown,
                     PageNumber = page.Index,
                 };
                 tableEl.Metadata["ocr_source"] = ocrSource;
                 tableEl.Metadata["element_type"] = "table";
-                AddBBox(tableEl.Metadata, table.BoundingBox);
+                if (table.Cells is { Count: > 0 })
+                {
+                    tableEl.Metadata["table.rowCount"] = table.RowCount;
+                    tableEl.Metadata["table.columnCount"] = table.ColumnCount;
+                }
+                AddRegion(tableEl.Metadata, table.BoundingRegion);
                 section.Elements.Add(tableEl);
             }
 
@@ -101,15 +107,22 @@ public sealed class OcrDocumentReader(IOcrClient ocrClient, OcrOptions? options 
         return document;
     }
 
-    private static void AddBBox(IDictionary<string, object?> metadata, OcrBoundingBox? bbox)
+    /// <summary>
+    /// Emit region metadata. The axis-aligned bounds keep the PdfPigReader BoundingBox.* convention so
+    /// filters work across readers; the full polygon is preserved losslessly under BoundingBox.Polygon.
+    /// </summary>
+    private static void AddRegion(IDictionary<string, object?> metadata, OcrBoundingRegion? region)
     {
-        if (bbox is not { } b)
+        if (region is not { } r)
         {
             return;
         }
-        metadata["BoundingBox.Left"] = b.Left;
-        metadata["BoundingBox.Top"] = b.Top;
-        metadata["BoundingBox.Right"] = b.Right;
-        metadata["BoundingBox.Bottom"] = b.Bottom;
+        (float left, float top, float right, float bottom) = r.GetBounds();
+        metadata["BoundingBox.Left"] = left;
+        metadata["BoundingBox.Top"] = top;
+        metadata["BoundingBox.Right"] = right;
+        metadata["BoundingBox.Bottom"] = bottom;
+        metadata["BoundingBox.PageNumber"] = r.PageNumber;
+        metadata["BoundingBox.Polygon"] = string.Join(",", r.Polygon);
     }
 }

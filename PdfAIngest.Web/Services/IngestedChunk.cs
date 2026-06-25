@@ -1,31 +1,24 @@
 ﻿using System.Text.Json.Serialization;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DataIngestion;
 using Microsoft.Extensions.VectorData;
 
 namespace PdfAIngest.Web.Services;
 
-public class IngestedChunk
+public class IngestedChunk : IngestionChunkVectorRecord
 {
     public const int VectorDimensions = 1536; // 1536 is the default vector size for the text-embedding-3-small embedding model
     public const string VectorDistanceFunction = DistanceFunction.CosineSimilarity;
     public const string CollectionName = "data-pdfaingest-chunks";
 
-    [VectorStoreKey(StorageName = "key")]
-    [JsonPropertyName("key")]
-    public required Guid Key { get; set; }
-
-    [VectorStoreData(StorageName = "documentid")]
-    [JsonPropertyName("documentid")]
-    public required string DocumentId { get; set; }
-
-    [VectorStoreData(StorageName = "content")]
     [JsonPropertyName("content")]
-    public required string Text { get; set; }
-
-    [VectorStoreData(StorageName = "context")]
-    [JsonPropertyName("context")]
-    public string? Context { get; set; }
+    public string? Text
+    {
+        get => (Content as TextContent)?.Text ?? Content?.ToString();
+        set => Content = new TextContent(value ?? string.Empty);
+    }
 
     [VectorStoreVector(VectorDimensions, DistanceFunction = VectorDistanceFunction, StorageName = "embedding")]
     [JsonPropertyName("embedding")]
-    public string? Vector => Text;
+    public override AIContent Embedding => Content ?? new TextContent(string.Empty);
 }

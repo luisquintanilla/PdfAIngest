@@ -31,7 +31,7 @@ We use the HP Color LaserJet 4550/4500 service manual (382 pages, 57MB). Instead
 |-----|----------|----------------|
 | **01-naive.cs** | `page.Text` + fixed-size character chunks | Baseline. Flat text, no structure. |
 | **02-onnx-layout.cs** | `OnnxPageSegmenter` (RT-DETR) + block-based chunks | ML layout detection identifies text blocks. Chunks follow document structure. |
-| **03-full-pipeline.cs** | MEDI `IngestionPipeline` + PdfPig + ONNX | Same ONNX extraction through the composable MEDI pipeline. Element type metadata flows from ONNX detection through to chunks. MetadataAwareSectionChunker preserves element metadata. ContextualChunkEnricher generates type-aware per-chunk summaries. Vision LLM enrichers available as optional add-ons. |
+| **03-full-pipeline.cs** | MEDI `IngestionPipeline` + PdfPig + ONNX | Same ONNX extraction through the composable MEDI pipeline. Element type metadata flows from ONNX detection through to chunks. MetadataAwareSectionChunker preserves element metadata. ContextualChunkEnricher generates type-aware per-chunk summaries. The web app's deeper OCR lane is `OcrDocumentReader(IOcrClient)` over Foundry Mistral OCR. |
 
 ## Prerequisites
 
@@ -65,7 +65,7 @@ dotnet run 01-naive.cs
 # ONNX layout detection
 dotnet run 02-onnx-layout.cs
 
-# Full MEDI pipeline with vision LLM enrichment
+# Full MEDI pipeline with contextual enrichment
 dotnet run 03-full-pipeline.cs
 ```
 
@@ -118,7 +118,7 @@ All three apps process the same 9 curated pages from the HP LaserJet 4550 servic
 | Reading order | None (PDF draw order) | ML-inferred structure | ML-inferred structure |
 | Chunk boundaries | Fixed character window | TextBlock boundaries | Section-aware (MetadataAwareSectionChunker) |
 | Element type metadata | None | None | Active: element_type flows from ONNX to chunks |
-| Image content | Invisible | Invisible | Optional: vision LLM enrichers |
+| Image content | Invisible | Invisible | Optional: route PDFs through `OcrDocumentReader(IOcrClient)` in the web app |
 | Table content | Flat text, structure lost | Block-level preservation | Block-level + type-aware summaries + optional markdown extraction |
 | Chunk enrichment | None | None | Active: type-aware contextual summaries (metadata) |
 | Processing time | ~10s | ~15s | ~65s |
@@ -166,7 +166,7 @@ Every component is independently swappable:
 - Swap the segmenter (`OnnxPageSegmenter` or PdfPig built-ins)
 - Swap the LLM provider (Azure OpenAI, Ollama, any `IChatClient`)
 - Swap the vector store (InMemory, Qdrant, SQL Server, Cosmos)
-- Add or remove enrichers as needed (vision OCR, table extraction, contextual summaries)
+- Add or remove enrichers as needed (document-AI OCR, table extraction, contextual summaries)
 
 The code includes commented-out vision enricher configuration showing how to add VisionOcrEnricher and VisionTableEnricher for image-heavy or scanned documents by switching to Hybrid mode.
 
@@ -177,6 +177,6 @@ The code includes commented-out vision enricher configuration showing how to add
 | `UglyToad.PdfPig` | local-packages | PDF parsing, text extraction, word bounding boxes |
 | `UglyToad.PdfPig.DocumentLayoutAnalysis.Onnx` | local-packages | ONNX-powered `IPageSegmenter` with RT-DETR layout model, `AnnotatedTextBlock` with element type labels |
 | `UglyToad.PdfPig.DataIngestion` | local-packages | MEDI bridge: `PdfPigReader` with element type resolver, `MetadataAwareSectionChunker`, vision enrichers, type-aware contextual chunk enricher |
-| `Microsoft.Extensions.DataIngestion` | nuget.org | `IngestionPipeline`, `SectionChunker`, `SemanticSimilarityChunker`, `VectorStoreWriter` |
-| `Microsoft.Extensions.AI` | nuget.org | `IChatClient`, `IEmbeddingGenerator` abstractions |
+| `Microsoft.Extensions.DataIngestion` | local-feed (`10.8.0-dev`) | `IngestionPipeline`, `SectionChunker`, `SemanticSimilarityChunker`, `VectorStoreWriter` |
+| `Microsoft.Extensions.AI` | local-feed / nuget.org | `IChatClient`, `IEmbeddingGenerator`, and the OCR-aligned abstractions |
 | `Microsoft.SemanticKernel.Connectors.InMemory` | nuget.org | In-memory vector store for the demo |
