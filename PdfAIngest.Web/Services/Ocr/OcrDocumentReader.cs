@@ -1,3 +1,4 @@
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DataIngestion;
 
 namespace PdfAIngest.Web.Services.Ocr;

@@ -5,6 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>05d7c240-fd09-4219-a3a7-6c636cd6dffb</UserSecretsId>
+    <!-- Opt in to the experimental Microsoft.Extensions.AI IOcrClient surface (shipped [Experimental(MEAI001)]). -->
+    <NoWarn>$(NoWarn);MEAI001</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
